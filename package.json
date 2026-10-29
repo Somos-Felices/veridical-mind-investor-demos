@@ -1,0 +1,11 @@
+{
+  "name": "veridical-mind-investor-demos",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env server.mjs",
+    "test": "node --test",
+    "smoke:e2e": "node --env-file=.env scripts/smoke-e2e.mjs"
+  },
+  "engines": { "node": ">=20.6" }
+}

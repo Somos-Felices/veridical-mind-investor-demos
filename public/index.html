@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f3ee">
+  <meta name="description" content="A private demonstration of Veridical Mind's evidence-grounded knowledge experiences.">
+  <title>Veridical Mind — Investor Preview</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <main class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="Veridical Mind home"><span class="brand-mark">V<span>.</span></span><span>VERIDICAL<br><small>MIND</small></span></a>
+      <div class="top-meta"><span class="private-dot"></span> PRIVATE INVESTOR PREVIEW <span class="divider"></span> EVIDENCE-GROUNDED AI</div>
+      <button class="access-link" id="signout" hidden>End session</button>
+    </header>
+
+    <section id="access" class="access-screen" aria-labelledby="access-title">
+      <div class="access-card">
+        <span class="eyebrow">A new way to preserve expertise</span>
+        <h1 id="access-title">Knowledge, with its<br><em>source intact.</em></h1>
+        <p>Explore two distinct knowledge experiences, designed around approved sources. Source sets are still being prepared, so answers may be limited.</p>
+        <form id="access-form">
+          <label for="access-code">Investor access code</label>
+          <div class="input-row"><input id="access-code" name="accessCode" type="password" autocomplete="current-password" required><button class="button button-dark" type="submit">Enter preview <span aria-hidden="true">↗</span></button></div>
+          <p class="form-error" id="access-error" role="alert"></p>
+        </form>
+        <div class="access-foot"><span>Private by design</span><span>·</span><span>Sources you can inspect</span><span>·</span><span>Honest when evidence is limited</span></div>
+      </div>
+      <aside class="access-side"><div class="orb orb-large"></div><div class="side-note"><span class="line"></span><span>Memory is human.<br>Knowledge can travel.</span></div><span class="side-index">01 / 02 — THE EXPERIENCE</span></aside>
+    </section>
+
+    <section id="experience" class="experience" hidden>
+      <div class="intro-row"><div><span class="eyebrow">A private demonstration · 01</span><h1>Choose a <em>knowledge experience.</em></h1></div><p>Two independent experiences.<br>Ask a question and check the available evidence.</p></div>
+      <nav class="persona-tabs" aria-label="Choose a knowledge experience">
+        <button class="persona-tab selected" data-demo="cristian" aria-pressed="true"><span class="tab-number">01</span><span><strong>Cristián Núñez</strong><small>Founder · Veridical Mind</small></span><span class="tab-arrow">↗</span></button>
+        <button class="persona-tab" data-demo="music_producer" aria-pressed="false"><span class="tab-number">02</span><span><strong>Music producer</strong><small>Production · Teaching</small></span><span class="tab-arrow">↗</span></button>
+      </nav>
+
+      <div class="workspace">
+        <aside class="persona-card" id="persona-card">
+          <div class="portrait-stage"><div class="portrait-halo"></div><div class="portrait-placeholder"><span class="portrait-monogram" id="monogram">CN</span><span class="portrait-caption">ABSTRACT MARK<br>NOT A LIKENESS</span></div><div class="portrait-corner">PERSONAL MEDIA · PENDING</div></div>
+          <div class="persona-info"><span class="eyebrow" id="persona-kicker">FOUNDER · VERIDICAL MIND</span><h2 id="persona-name">Cristián Núñez</h2><p id="persona-bio">A founder's perspective on the product, its patent, Favorite Music Therapy, and the experiences that shaped its purpose.</p><div class="media-status"><span class="status-mark"></span><span>Grounded text experience · personal media not connected</span></div></div>
+        </aside>
+
+        <section class="conversation" aria-label="Conversation">
+          <div class="conversation-head"><div><span class="eyebrow">ASK A QUESTION</span><h2 id="conversation-title">Explore Cristián's perspective</h2></div><span class="secure-label"><span>◈</span> Private session</span></div>
+          <div class="suggestions" id="suggestions"></div>
+          <div class="messages" id="messages" aria-live="polite" aria-relevant="additions"></div>
+          <form id="question-form" class="composer"><label class="sr-only" for="question">Your question</label><textarea id="question" rows="1" maxlength="4000" placeholder="Ask a question…" required></textarea><button class="send-button" type="submit" aria-label="Send question"><span>↑</span></button><div class="composer-note"><span>Only approved evidence can support an answer; otherwise the app will refuse.</span><span id="char-count">0 / 4,000</span></div></form>
+          <div class="conversation-foot"><span>Knowledge is always attributed to its source.</span><button id="clear-chat" type="button">Clear conversation</button></div>
+        </section>
+      </div>
+      <footer class="product-foot"><span>VERIDICAL MIND <b>·</b> KNOWLEDGE, WITH ITS SOURCE INTACT</span><span>Investor demonstration · Not for clinical use</span></footer>
+    </section>
+  </main>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
