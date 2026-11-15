@@ -4,7 +4,7 @@ A private, responsive investor demonstration for two separate knowledge experien
 
 ## Run locally
 
-Requirements: Node.js 20.6 or newer. There are no npm runtime dependencies. `npm start` reads the local `.env` file using Node's built-in environment-file support; the default bind address is `127.0.0.1`.
+Requirements: Node.js 24 or newer. There are no npm runtime dependencies. `npm start` reads the local `.env` file using Node's built-in environment-file support; the default bind address is `127.0.0.1`.
 
 1. Copy `.env.example` to `.env` and set `INVESTOR_DEMO_ACCESS_CODE`, `INVESTOR_SESSION_SECRET` (at least 32 random bytes), `CORE_API_URL`, and `INVESTOR_DEMO_API_KEY` in the server environment. Never place these values in browser code.
 2. Start the core API separately with its own approved server configuration and approved corpus IDs.
