@@ -1,0 +1,10 @@
+/.git
+/.github
+/node_modules
+/.env
+/.env.*
+/test
+/docs
+/scripts
+*.log
+npm-debug.log*
