@@ -8,6 +8,7 @@ const ACCESS_CODE = process.env.INVESTOR_DEMO_ACCESS_CODE || '';
 const SESSION_SECRET = process.env.INVESTOR_SESSION_SECRET || '';
 const CORE_URL = process.env.CORE_API_URL || '';
 const CORE_KEY = process.env.INVESTOR_DEMO_API_KEY || '';
+const READINESS_MODE = process.argv.includes('--readiness');
 
 function fail(message, code = 1) {
   console.error(`FAIL: ${message}`);
@@ -159,10 +160,10 @@ if (configurationError) {
     if (!health.ok) transportVerified = false;
     if (!transportVerified) {
       fail('The app session worked, but core end-to-end connectivity/routing did not pass. See the per-endpoint diagnostics above.');
-    } else if (!fullGenerationVerified) {
+    } else if (!fullGenerationVerified && !READINESS_MODE) {
       fail('Both demo endpoints responded, but at least one did not return a sourced answer with generation invoked. Insufficient evidence is a valid refusal, not proof that live generation works. Verify approved corpus records and core model configuration.', 2);
     } else {
-      console.log('PASS: both demo routes returned sourced answers and the core reported generation invoked.');
+      console.log(READINESS_MODE ? 'PASS: pre-ingestion readiness verified. Both demo routes and core are reachable; corpus ingestion and sourced generation remain pending.' : 'PASS: both demo routes returned sourced answers and the core reported generation invoked.');
     }
   } catch (error) {
     fail(error?.message || 'Unexpected smoke-test failure.');
