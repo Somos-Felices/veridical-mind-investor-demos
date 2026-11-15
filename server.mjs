@@ -64,15 +64,41 @@ function positiveInteger(value, fallback, minimum, maximum) {
   return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
-export function createRateLimiter({ limit, windowMs, now = () => Date.now() }) {
+export function createRateLimiter({
+  limit,
+  windowMs,
+  now = () => Date.now(),
+  maxBuckets = 10_000,
+}) {
+  if (!Number.isSafeInteger(maxBuckets) || maxBuckets < 1) {
+    throw new TypeError('maxBuckets must be a positive safe integer.');
+  }
+
   const buckets = new Map();
+
   return (key) => {
     const current = now();
     let bucket = buckets.get(key);
-    if (!bucket || current - bucket.start >= windowMs) {
+
+    if (bucket) {
+      // Refresh insertion order so the least recently used key is first.
+      buckets.delete(key);
+      if (current - bucket.start >= windowMs) {
+        bucket = { start: current, count: 0 };
+      }
+    } else {
+      // Bound memory when clients arrive from many different source IPs.
+      if (buckets.size >= maxBuckets) {
+        const leastRecentlyUsed = buckets.keys().next().value;
+        if (leastRecentlyUsed !== undefined) {
+          buckets.delete(leastRecentlyUsed);
+        }
+      }
       bucket = { start: current, count: 0 };
-      buckets.set(key, bucket);
     }
+
+    buckets.set(key, bucket);
+
     if (bucket.count >= limit) return false;
     bucket.count += 1;
     return true;
