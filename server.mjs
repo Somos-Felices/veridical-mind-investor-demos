@@ -12,6 +12,7 @@ const LIMIT_WINDOW_MS = 60_000;
 const REQUEST_LIMIT = 24;
 const DEFAULT_SESSION_ATTEMPT_LIMIT = 5;
 const DEFAULT_SESSION_WINDOW_MS = 15 * 60_000;
+const DEFAULT_MAX_ACTIVE_SESSIONS = 1_024;
 const MAX_BODY = 8_192;
 
 export class HttpError extends Error {
@@ -137,6 +138,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const sessions = new Map();
   const sessionAttemptLimit = positiveInteger(config.INVESTOR_SESSION_RATE_LIMIT, DEFAULT_SESSION_ATTEMPT_LIMIT, 1, 100);
   const sessionWindowMs = positiveInteger(config.INVESTOR_SESSION_RATE_WINDOW_MS, DEFAULT_SESSION_WINDOW_MS, 1_000, 24 * 60 * 60_000);
+  const maxActiveSessions = positiveInteger(config.INVESTOR_MAX_ACTIVE_SESSIONS, DEFAULT_MAX_ACTIVE_SESSIONS, 1, 10_000);
   const allowSessionAttempt = createRateLimiter({ limit: sessionAttemptLimit, windowMs: sessionWindowMs, now });
   const allowQuery = createRateLimiter({ limit: REQUEST_LIMIT, windowMs: LIMIT_WINDOW_MS, now });
   return http.createServer(async (req, res) => {
@@ -151,11 +153,15 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!accessCode || !secret) throw new HttpError(503, 'session_unconfigured', 'Demo access is not configured on this server.');
         if (!body || Object.keys(body).length !== 1 || typeof body.accessCode !== 'string') throw new HttpError(400, 'invalid_request', 'Enter the demo access code.');
         if (!constantTimeEqual(body.accessCode, accessCode)) throw new HttpError(401, 'invalid_access_code', 'That access code is not valid.');
-        const session = createSession(secret);
-        sessions.set(session.id, session.expiresAt);
-        if (sessions.size > 1024) {
-          for (const [id, expiresAt] of sessions) if (expiresAt <= now()) sessions.delete(id);
+        const currentTime = now();
+        for (const [id, expiresAt] of sessions) {
+          if (expiresAt <= currentTime) sessions.delete(id);
         }
+        if (sessions.size >= maxActiveSessions) {
+          throw new HttpError(503, 'session_capacity_reached', 'The demo is at session capacity. Please try again later.');
+        }
+        const session = createSession(secret, currentTime);
+        sessions.set(session.id, session.expiresAt);
         return json(res, 200, { ok: true }, { 'set-cookie': `${COOKIE}=${session.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
       }
       if (req.method === 'POST' && url.pathname === '/api/session/end') {

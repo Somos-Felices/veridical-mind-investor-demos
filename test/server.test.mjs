@@ -223,3 +223,34 @@ test('rate limits query traffic and clears the session cookie on sign out', asyn
   const revoked = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'After logout?' }) });
   assert.equal(revoked.status, 401);
 });
+
+test('bounds active sessions and removes expired sessions before admitting a new one', async (t) => {
+  let time = 1_000;
+  const app = await setup(
+    undefined,
+    { INVESTOR_MAX_ACTIVE_SESSIONS: '1' },
+    { now: () => time },
+  );
+  t.after(app.close);
+
+  const first = await app.login();
+  assert.equal(first.response.status, 200);
+
+  const atCapacity = await fetch(`${app.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  assert.equal(atCapacity.status, 503);
+  assert.deepEqual(await atCapacity.json(), {
+    error: {
+      code: 'session_capacity_reached',
+      message: 'The demo is at session capacity. Please try again later.',
+    },
+  });
+
+  time += 8 * 60 * 60 * 1000 + 1;
+
+  const afterExpiry = await app.login();
+  assert.equal(afterExpiry.response.status, 200);
+});
