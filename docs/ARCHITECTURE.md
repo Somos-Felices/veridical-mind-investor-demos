@@ -223,3 +223,57 @@ Do not assume that the first release requires:
 - An unrestricted document-ingestion interface.
 
 These capabilities require explicit scope decisions before implementation.
+
+## 9. Owner audiovisual decision — 28 November 2026
+
+The prior statement that real-time voice requirements were pending is
+superseded for the February FMT experience. By 15 February 2027, FMT must
+provide a realistic, fully live conversational avatar: microphone capture,
+voice activity detection and speech recognition, Core retrieval and
+evidence authorization, live response generation, TTS, real-time video
+rendering, and lip-synchronized visual output. Static-image audio,
+prerecorded clips, and talking-head mockups are insufficient.
+
+Keep both architectures under feasibility assessment:
+
+**Architecture A — Core plus media pipeline.** Core authorizes and
+generates the response; an approved TTS stage produces audio; an
+audio-driven renderer produces the synchronized visual output.
+
+**Architecture B — integrated conversational avatar provider.** The
+provider supplies the live audiovisual interaction, while Veridical Mind
+Core remains the sole evidence and response authority. The provider must
+not independently answer or bypass Core authorization; Category C must
+continue to suppress generation physically.
+
+Assess technical feasibility and provider licensing, retention, training,
+residency, deletion, and cost without purchase or transmission. No
+integration begins before FMT text acceptance and written spending
+approval. Participant media requires the corresponding individual voice,
+likeness, disclosure, and usage approvals. The 15 February experience
+requirement does not establish participant consent or production
+readiness.
+
+Use the user-visible timing boundary `T_AV = max(T_audio, T_video)` and
+`E2E_AV_LATENCY = T_AV - T_utterance_end`, where audio and the corresponding
+synchronized visual frame are measured when actually presented. Measure
+p50/p95, cold/warm starts, network conditions, sync error, dropped frames,
+stalls, interruptions, and failures. The p95 ≤ 3-second target remains a
+proposed engineering target until Cristian explicitly approves it.
+
+## Source governance and evaluation implementation — 28 November 2026
+
+The Core source registry now fails closed before chunking or embedding unless
+source identity/version/corpus assignment, explicit owner and approval
+authority/reference/date, verified rights and identity, active lifecycle,
+exact locators, and governance metadata are complete. P01–P10 are hard-denied.
+Manifest validation verifies version-aware claim/source/locator links and
+fingerprints. Corpus-scoped source and claim tombstones suppress stale chunks.
+The Core investor API and app adapter preserve only safe source ID/version
+and locator references; excerpt content and hashes are not sent to the browser.
+
+Phase 6 has a reusable deterministic runner and 20 stable factual catalog
+entries, but all remain blocked for missing approved FMT evidence. Sixty-four
+synthetic adversarial turns run through the actual Core query service against
+an in-memory collection. This is synthetic gate evidence only, not FMT
+factual acceptance or production readiness.

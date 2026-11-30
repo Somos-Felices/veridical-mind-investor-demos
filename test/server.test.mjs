@@ -9,7 +9,7 @@ const config = {
 };
 const coreReply = {
   category: 'A', response: 'A source-grounded answer.', llm_invoked: true, icr: 0.8,
-  evidence: [{ source_doc: 'approved-c01', content: 'PRIVATE CHUNK', source_type: 'personal', metadata: { title: 'Approved account', chapter_or_section: 'Chapter 2', sensitivity_level: 'private', provenance: 'secret provenance' } }],
+  evidence: [{ source_doc: 'approved-c01', source_locators: [{ locator_id: 'approved-loc-1', locator_type: 'paragraph', locator_value: 'paragraph-2', source_version: 'v1', excerpt_hash: 'private-hash' }], content: 'PRIVATE CHUNK', source_type: 'personal', metadata: { source_id: 'approved-c01', source_version: 'v1', title: 'Approved account', chapter_or_section: 'Chapter 2', sensitivity_level: 'private', provenance: 'secret provenance' } }],
   trace: { query_vector: [0.1, 0.2], private_diagnostic: 'not public' },
 };
 
@@ -33,10 +33,14 @@ test('proxies the selected demo, keeps the core key server-side, and filters pub
   const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'music_producer', question: 'Explain the process.' }) });
   const body = await res.json();
   assert.equal(res.status, 200);
+  assert.match(res.headers.get('x-request-id'), /^[0-9a-f-]{36}$/);
   assert.equal(captured.url, 'http://core.test/investor-demo/query');
   assert.equal(captured.headers.authorization, 'Bearer server-only-test-token');
+  assert.equal(captured.headers['x-request-id'], res.headers.get('x-request-id'));
   assert.equal(captured.body, JSON.stringify({ demo_id: 'music_producer', query: 'Explain the process.' }));
-  assert.deepEqual(body, { answer: 'A source-grounded answer.', status: 'answered', generation: 'invoked', sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: null }], media: { status: 'unavailable', reason: 'provider_not_configured' } });
+  assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
+  const { turnId, ...publicBody } = body;
+  assert.deepEqual(publicBody, { answer: 'A source-grounded answer.', category: 'A', llmInvoked: true, status: 'answered', generation: 'invoked', sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }], media: { status: 'unavailable', reason: 'provider_not_configured' } });
   assert.equal(JSON.stringify(body).includes('PRIVATE CHUNK'), false);
   assert.equal(JSON.stringify(body).includes('secret provenance'), false);
   assert.equal(JSON.stringify(body).includes('private_diagnostic'), false);
@@ -78,11 +82,69 @@ test('preserves core insufficient-evidence status and source references', async 
   t.after(app.close);
   const { cookie } = await app.login();
   const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Unsupported question?' }) });
-  assert.deepEqual(await res.json(), {
-    answer: 'There is not enough evidence.', status: 'insufficient', generation: 'not_invoked',
-    sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: null }],
+  const body = await res.json();
+  assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
+  const { turnId, ...publicBody } = body;
+  assert.deepEqual(publicBody, {
+    answer: 'There is not enough evidence.', category: 'C', llmInvoked: false, status: 'insufficient', generation: 'not_invoked',
+    sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }],
     media: { status: 'unavailable', reason: 'provider_not_configured' },
   });
+});
+
+test('proxies synthetic avatar turns for all four identities without exposing corpus selection', async (t) => {
+  for (const identityRef of ['cristian', 'karen_neumann', 'demian_muller', 'marcela_thais']) {
+    let captured;
+    const reply = {
+      identity_ref: identityRef,
+      category: 'A',
+      response: 'Core approved synthetic response.',
+      llm_invoked: true,
+      corpus_id: `private-${identityRef}-corpus`,
+      media: { status: 'synthetic_completed', tts_calls: 1, renderer_calls: 1, audio_chunks: 2, video_frames: 2 },
+    };
+    const app = await setup(async (url, init) => { captured = { url, ...init }; return Response.json(reply); });
+    t.after(app.close);
+    const { cookie } = await app.login();
+    const res = await fetch(`${app.origin}/api/avatar/synthetic/query`, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ identityRef, question: 'Synthetic question?' }),
+    });
+    const body = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(captured.url, 'http://core.test/avatar/synthetic/query');
+    assert.equal(captured.headers.authorization, 'Bearer server-only-test-token');
+    assert.equal(captured.body, JSON.stringify({ identity_ref: identityRef, query: 'Synthetic question?' }));
+    assert.equal(body.identity, identityRef);
+    assert.equal(body.answer, 'Core approved synthetic response.');
+    assert.equal('corpus_id' in body, false);
+    assert.equal(body.media.tts_calls, 1);
+  }
+});
+
+test('synthetic avatar proxy rejects invalid identities and category C media calls', async (t) => {
+  let calls = 0;
+  const app = await setup(async () => {
+    calls++;
+    return Response.json({
+      identity_ref: 'cristian', category: 'C', response: 'Insufficient evidence.', llm_invoked: false,
+      media: { status: 'suppressed', tts_calls: 0, renderer_calls: 1, audio_chunks: 0, video_frames: 0 },
+    });
+  });
+  t.after(app.close);
+  const { cookie } = await app.login();
+  const invalid = await fetch(`${app.origin}/api/avatar/synthetic/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'unknown', question: 'Question?' }),
+  });
+  assert.equal(invalid.status, 400);
+  assert.equal(calls, 0);
+  const rejected = await fetch(`${app.origin}/api/avatar/synthetic/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }),
+  });
+  assert.equal(rejected.status, 502);
+  assert.equal(calls, 1);
 });
 
 test('maps core authentication, timeout, and unavailable states to safe errors', async (t) => {
@@ -101,6 +163,8 @@ test('maps core authentication, timeout, and unavailable states to safe errors',
 test('rejects malformed core response categories and evidence safely', async (t) => {
   for (const response of [
     { ...coreReply, category: 'Z' },
+    { ...coreReply, category: 'C' },
+    { ...coreReply, category: 'A', llm_invoked: false },
     { ...coreReply, evidence: null },
     { ...coreReply, evidence: [null] },
   ]) {
@@ -198,12 +262,21 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(html, /Cristián Núñez/);
   assert.match(html, /Music producer/);
   assert.match(html, /NOT A LIKENESS/);
+  assert.match(html, /Live microphone input, speech recognition, and audiovisual rendering are not configured/);
+  assert.match(html, /does not request microphone or camera access/);
+  assert.match(html, /type="module"/);
   const script = await fetch(`${app.origin}/app.js`);
   assert.equal(script.status, 200);
   assert.match(script.headers.get('content-type'), /javascript/);
   const scriptText = await script.text();
   assert.match(scriptText, /Approved sources for this experience are still being prepared/);
   assert.match(scriptText, /References appear when available/);
+  const avatarClient = await fetch(`${app.origin}/avatar-client.mjs`);
+  assert.equal(avatarClient.status, 200);
+  assert.match(avatarClient.headers.get('content-type'), /javascript/);
+  assert.match(await avatarClient.text(), /core_not_authorized/);
+  const avatarCss = await fetch(`${app.origin}/avatar.css`);
+  assert.equal(avatarCss.status, 200);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
   assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked' });
 });

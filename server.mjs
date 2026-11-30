@@ -1,12 +1,13 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
+import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
 const DEMOS = new Set(['cristian', 'music_producer']);
+const AVATAR_IDENTITIES = new Set(['cristian', 'karen_neumann', 'demian_muller', 'marcela_thais']);
 const COOKIE = 'vm_demo_session';
 const LIMIT_WINDOW_MS = 60_000;
 const REQUEST_LIMIT = 24;
@@ -110,18 +111,30 @@ function publicResult(data) {
   if (!data || !['A', 'B', 'C'].includes(data.category) || typeof data.response !== 'string' || typeof data.llm_invoked !== 'boolean' || !Array.isArray(data.evidence) || data.evidence.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
     throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.');
   }
+  if ((data.category === 'C' && data.llm_invoked) || (data.category !== 'C' && !data.llm_invoked)) {
+    throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an inconsistent authorization result.');
+  }
   const evidence = data.evidence.slice(0, 8).map((item) => {
     const metadata = item?.metadata && typeof item.metadata === 'object' ? item.metadata : {};
     return {
-      source: typeof item.source_doc === 'string' ? item.source_doc : 'Source reference',
+        source: typeof metadata.source_id === 'string' ? metadata.source_id : (typeof item.source_doc === 'string' ? item.source_doc : 'Source reference'),
       title: typeof metadata.title === 'string' ? metadata.title : null,
       section: typeof metadata.chapter_or_section === 'string' ? metadata.chapter_or_section : null,
       language: typeof metadata.language === 'string' ? metadata.language : null,
       version: typeof metadata.source_version === 'string' ? metadata.source_version : null,
+        locators: Array.isArray(item.source_locators) ? item.source_locators.slice(0, 20).flatMap((locator) => {
+          if (!locator || typeof locator !== 'object') return [];
+          if (typeof locator.locator_id !== 'string' || typeof locator.locator_type !== 'string' || typeof locator.locator_value !== 'string') return [];
+          if (typeof metadata.source_version !== 'string' || locator.source_version !== metadata.source_version) return [];
+          return [{ id: locator.locator_id, type: locator.locator_type, value: locator.locator_value }];
+        }) : [],
     };
   });
   return {
     answer: data.response,
+    category: data.category,
+    llmInvoked: data.llm_invoked,
+    turnId: randomBytes(18).toString('base64url'),
     status: data.category === 'C' ? 'insufficient' : 'answered',
     generation: data.llm_invoked ? 'invoked' : 'not_invoked',
     sources: evidence,
@@ -142,6 +155,8 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const allowSessionAttempt = createRateLimiter({ limit: sessionAttemptLimit, windowMs: sessionWindowMs, now });
   const allowQuery = createRateLimiter({ limit: REQUEST_LIMIT, windowMs: LIMIT_WINDOW_MS, now });
   return http.createServer(async (req, res) => {
+    const requestId = randomUUID();
+    res.setHeader('x-request-id', requestId);
     try {
       const url = new URL(req.url || '/', 'http://localhost');
       if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey), coreReachability: 'not_checked' });
@@ -185,7 +200,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         let upstream;
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
-            method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json' },
+            method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
             body: JSON.stringify({ demo_id: body.demoId, query: body.question.trim() }), signal: AbortSignal.timeout(20_000),
           });
         } catch (e) {
@@ -197,12 +212,47 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
         return json(res, 200, publicResult(data));
       }
+      if (req.method === 'POST' && url.pathname === '/api/avatar/synthetic/query') {
+        if (!secret || !readSessionId(req, secret, sessions)) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        if (!allowQuery(req.socket.remoteAddress || 'unknown')) {
+          throw new HttpError(429, 'rate_limited', 'Please wait a moment before asking another question.');
+        }
+        const body = await bodyJson(req);
+        if (!body || Object.keys(body).length !== 2 || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.question !== 'string' || !body.question.trim() || body.question.length > 4_000) {
+          throw new HttpError(400, 'invalid_request', 'Choose a configured avatar and enter a question of up to 4,000 characters.');
+        }
+        if (!coreUrl || !coreKey) throw new HttpError(503, 'core_unconfigured', 'The Veridical Mind knowledge service is not configured.');
+        let upstream;
+        try {
+          upstream = await fetchImpl(`${coreUrl}/avatar/synthetic/query`, {
+            method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
+            body: JSON.stringify({ identity_ref: body.identityRef, query: body.question.trim() }), signal: AbortSignal.timeout(20_000),
+          });
+        } catch (e) {
+          throw new HttpError(e?.name === 'TimeoutError' ? 504 : 502, e?.name === 'TimeoutError' ? 'core_timeout' : 'core_unavailable', e?.name === 'TimeoutError' ? 'The knowledge service took too long. Try again.' : 'The knowledge service is temporarily unavailable. Try again.');
+        }
+        if (upstream.status === 401 || upstream.status === 403) throw new HttpError(502, 'core_authentication_failed', 'The knowledge service rejected its server credentials.');
+        if (!upstream.ok) throw new HttpError(upstream.status === 404 ? 503 : 502, 'core_avatar_unavailable', 'The Core synthetic avatar path is unavailable.');
+        let data;
+        try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
+        if (!data || data.identity_ref !== body.identityRef || !['A', 'B', 'C'].includes(data.category) || typeof data.response !== 'string' || typeof data.llm_invoked !== 'boolean' || !data.media || !Number.isInteger(data.media.tts_calls) || !Number.isInteger(data.media.renderer_calls) || (data.category === 'C' && (data.llm_invoked || data.media.tts_calls !== 0 || data.media.renderer_calls !== 0)) || (data.category !== 'C' && !data.llm_invoked)) {
+          throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an inconsistent authorization result.');
+        }
+        return json(res, 200, {
+          identity: data.identity_ref,
+          answer: data.response,
+          category: data.category,
+          llmInvoked: data.llm_invoked,
+          status: data.category === 'C' ? 'insufficient' : 'answered',
+          media: data.media,
+        });
+      }
       if (req.method === 'GET' && url.pathname === '/') {
         const html = await readFile(path.join(PUBLIC, 'index.html'));
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', 'content-security-policy': "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'", 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
         return res.end(html);
       }
-      if (req.method === 'GET' && ['/app.css', '/app.js'].includes(url.pathname)) {
+      if (req.method === 'GET' && ['/app.css', '/app.js', '/avatar-client.mjs', '/avatar.css'].includes(url.pathname)) {
         const ext = path.extname(url.pathname);
         const body = await readFile(path.join(PUBLIC, path.basename(url.pathname)));
         return res.writeHead(200, { 'content-type': ext === '.css' ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' }).end(body);

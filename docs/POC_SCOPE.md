@@ -180,3 +180,71 @@ The eventual acceptance criteria should verify that:
 
 Specific numerical thresholds must be agreed upon or justified by the
 evaluation methodology. They must not be invented as achieved results.
+
+## 11. Dated owner decision addendum — 28 November 2026
+
+This addendum records the current owner decisions and supersedes only the
+corresponding unresolved statements above. Hosting, deployment, budget, and
+detailed case-catalog decisions remain open; the FMT targets below are
+requirements, not reported results.
+
+### FMT source boundary
+
+P01–P10 are excluded from the FMT corpus by Cristian. They are not active
+ingestion candidates, are outside the current release scope, and must not
+appear in FMT manifests, fixtures, retrieval evidence, or demonstrations.
+The earlier P01 sent-versus-draft investigation is withdrawn. See the
+[Cristian source register](CRISTIAN_SOURCE_MATERIALS.md) for the dated
+source-ID-only exclusion overlay and the V01/V02 review requirements.
+
+V01 and V02 are prioritized for verification and owner review, not approved
+for ingestion. No source-dependent FMT answer may be represented as
+supported until its approved evidence and exact traceable locator are
+available.
+
+Preserve these FMT evaluation targets: 20/20 factual cases, at least 50
+adversarial turns, zero critical errors, citation correctness and evidence
+traceability, correct abstention and qualification, source isolation,
+revocation behavior, and complete audit trace. A complete owner-approved
+case catalog and approved source mappings have not been located; unsupported
+or source-unmapped cases must not be counted as passed.
+
+### Engineering readiness update — 28 November 2026
+
+Core source eligibility is enforced before content processing, with explicit
+approval, ownership, rights, verification, source/version/corpus identity,
+and exact locator requirements. P01–P10 are hard-denied in manifest and
+direct ingestion paths. Synthetic tests verify claim/source provenance,
+content and relationship fingerprints, corpus isolation, source revocation
+and supersession suppression. The investor citation contract carries safe
+source ID/version and locator references without excerpt text.
+
+Phase 6 has a reusable deterministic runner and a 20-case factual catalog,
+but all 20 entries are blocked until approved FMT evidence and locators are
+available. Sixty-four synthetic adversarial turns have executed through the
+real QueryService path with Category C and no generation. These turns validate
+synthetic gate behavior; they do not count as FMT factual acceptance. Gate 0
+remains NOT PASSED and real-corpus readiness is not claimed.
+
+### February audiovisual requirement
+
+By 15 February 2027, the FMT experience must be a realistic, fully live
+conversational avatar: microphone capture, voice activity detection and
+speech recognition, Core retrieval/evidence authorization, live response
+generation, text-to-speech, real-time video avatar rendering, and
+lip-synchronized visual output. Static-image audio, prerecorded clips, and
+talking-head mockups do not satisfy this requirement.
+
+The proposed p95 end-to-end target remains subject to explicit Cristian
+approval. Its measurement boundary and required cold/warm, network,
+synchronization, frame-drop, stall, interruption, and failure metrics are
+recorded in the Gate 1 plan and avatar media contract. No provider purchase,
+integration, participant recording upload, PVC creation, or voice/likeness
+cloning is authorized by this scope addendum.
+
+FMT requires full conversational acceptance, including audiovisual
+behavior. Karen, Demian, and Marcela retain separate approved-corpus
+configuration, server-side identity resolution, and identity disclosure
+scope for February; their full conversation-level acceptance follows in
+the subsequent sprint. No voice or likeness permission is implied for any
+identity.
