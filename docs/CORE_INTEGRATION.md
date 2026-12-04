@@ -2,11 +2,11 @@
 
 ## Verified local integration contract
 
-Repository snapshot checked 28 November 2026: Core is on `feat/isolated-investor-corpus-safety-gate`; the investor app is on `main`. Deploy compatible core/app versions together only after review; the local app does not deploy core changes.
+The Core contract is `POST /investor-demo/query` and accepts exactly `demo_id` (`cristian`, `karen_neumann`, `demian_muller`, or `marcela_thais`) and `query` (1–4,000 characters), with a server-side bearer key. The current Core implementation rejects extra fields. Investor accepts `identityRef` and `question`, then maps the selected, allowlisted identity to Core's `demo_id`; the browser cannot select a corpus, collection, voice, or avatar provider ID.
 
-The core provides `POST /investor-demo/query`. It requires `Authorization: Bearer …` from `INVESTOR_DEMO_API_KEY` and accepts exactly `demo_id` (`cristian` or `music_producer`) and `query` (1–4,000 characters). Its Pydantic request rejects extra fields. The app sends no corpus ID, source IDs, prompt, conversation history, or credentials from the browser.
+`INVESTOR_VERIFIED_IDENTITIES` is a server-side comma-separated allowlist. It must remain empty unless the selected participant's approved corpus, permissions, and Core identity mapping have been verified. The app returns readiness for all four identities at login and rejects normal evidence queries for identities not in that allowlist. Core remains responsible for resolving the identity to a corpus ID; it must fail closed if that mapping is missing or invalid. The synthetic avatar endpoint is separate, test-only infrastructure and is not the normal evidence query path.
 
-In `src/main.py`, the core maps each demo to a server-side corpus ID (`INVESTOR_CRISTIAN_CORPUS_ID` / `INVESTOR_MUSIC_PRODUCER_CORPUS_ID`, with distinct defaults) and rejects equal configured IDs. The core collection defaults to `veridical_udv`; a separately started core can select an isolated collection with `QDRANT_COLLECTION_NAME`. Investor retrieval filters by exact `metadata.corpus_id`, `metadata.approval_status=approved`, and exact `metadata.demo_permission` for the selected demo. The evidence serializer omits content chunks and filters metadata to a public allowlist; the app removes trace, scores, raw content and non-public metadata.
+In `src/main.py`, Core resolves each identity to its server-side corpus binding and rejects duplicate corpus mappings. Core retrieval filters by exact `metadata.corpus_id`, `metadata.approval_status=approved`, and the selected identity's exact `metadata.demo_permission`. The evidence serializer omits content chunks and filters metadata to a public allowlist; the app removes trace, scores, raw content and non-public metadata.
 
 Core tests in `tests/unit/test_investor_demo_api.py` cover server-side corpus routing, distinct IDs, auth, caller-supplied corpus/source/prompt rejection, and serialization without raw chunks. Investor citation responses carry source IDs, source versions, and safe locator IDs/types/values; source excerpts and fingerprints are not exposed. The Node adapter validates locator shapes and version matches before forwarding them. `tests/unit/test_retriever_corpus_isolation.py` checks both directions, approval status, demo permission and unlabelled records. Manifest-backed sources require explicit owner, authority, approval reference/date, rights and verification status, source/corpus/version identity, exact locators and complete governance. The approval flag does not replace human review of source accuracy, permissions or audience. These tests verify local code paths, not that a deployed collection contains correctly labelled, approved records.
 
@@ -27,6 +27,7 @@ The endpoint passes the validated query, server-resolved corpus ID and demo perm
 | `INVESTOR_SESSION_RATE_WINDOW_MS` | Login attempt window in milliseconds; defaults to `900000` (15 minutes), accepts `1000`–`86400000`. |
 | `CORE_API_URL` | Private/reachable base URL for the core API. |
 | `INVESTOR_DEMO_API_KEY` | Core investor bearer key, held only by this server. |
+| `INVESTOR_VERIFIED_IDENTITIES` | Comma-separated identities enabled only after approved sources, permissions, and Core mappings are verified; defaults to none. |
 
 Use a TLS reverse proxy in deployment, keep the core URL private where possible, store secrets in the host secret manager, and configure only trusted operators with the access code. Login attempts are limited separately from queries: by default, each source IP gets five `POST /api/session` attempts per 15-minute fixed window. The limit counts successful and unsuccessful attempts and responds with the same safe JSON `429` error after the threshold. Invalid or out-of-range rate-limit settings fall back to the documented defaults. The query endpoint independently allows 24 attempts per source IP per 60 seconds.
 
@@ -45,13 +46,14 @@ The app-side media integration boundary and same-origin playback requirements ar
 ## Content and corpus dependencies
 
 - Cristián: approve the product and patent scripts, the FMT wording and evidence limits, personal-story disclosure scope, and any third-party/child-related details before ingestion.
-- Music producer: supply and approve the actual eight steps in their confirmed order, program list, examples, student questions, teaching recordings/transcripts, and authorization. Do not infer Ableton, Logic, experience, tools, or opinions.
+- Karen: verify her recording, approved source package, biography/expertise, and permissions before enabling her identity.
+- Demian and Marcela: do not enable until their own source packages, permissions, and Core mappings are verified.
 - Ingestion must retain provenance, source identity/version, corpus ownership, approval and verification status, and sensitivity/disclosure metadata. Do not ingest the supplied working manuscript or private recordings until approval is documented.
 - FMT remains a report of documented personal observations where applicable. It must not imply that music cures Alzheimer's or make unsupported treatment claims.
 
 ## Approved corpus onboarding
 
-No approved Cristian or music producer manifests/source files are present in the local repository. Follow the core setup guide at [core setup and onboarding](../../veridical-mind-core/docs/SETUP.md#investor-corpus-onboarding) for UTF-8 sources, required manifest fields, human approval, permissions, staging, validation, revocation and replacement. Existing Isidora material remains outside these investor corpora unless separately reviewed and explicitly approved for this audience.
+No approved Cristian or Karen manifests/source files are present in the local repository. Follow the core setup guide at [core setup and onboarding](../../veridical-mind-core/docs/SETUP.md#investor-corpus-onboarding) for UTF-8 sources, required manifest fields, human approval, permissions, staging, validation, revocation and replacement. Existing Isidora material remains outside these investor corpora unless separately reviewed and explicitly approved for this audience.
 
 ## Deployment gate
 
