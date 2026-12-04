@@ -22,5 +22,11 @@ jobs:
         with:
           node-version: 26
 
+      - name: Check JavaScript syntax
+        run: |
+          node --check server.mjs
+          node --check public/app.js
+          node --check public/avatar-client.mjs
+
       - name: Run investor application tests
         run: npm test

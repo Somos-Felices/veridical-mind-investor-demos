@@ -169,7 +169,7 @@ export class AuthorizedAvatarPlayer {
   _checkSynchronization(turnId) {
     const report = this.sync?.report();
     if (report?.syncErrorMs !== null && report && !report.synchronized) {
-      this.onError({ turnId, failure: 'audiovisual_sync_out_of_tolerance', sync: report });
+      this.onError({ turnId, failure: 'audiovisual_sync_out_of_tolerance', stage: 'audiovisual_sync_out_of_tolerance', sync: report });
       void this.cancel();
     }
   }

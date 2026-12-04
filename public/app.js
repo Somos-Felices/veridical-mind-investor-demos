@@ -134,17 +134,25 @@ async function post(url, body, signal) { const response = await fetch(url, { met
 function acknowledgePlayback(result, event, identityRef) {
   const mediaUrl = result?.media?.audioUrl;
   if (!mediaUrl || !event?.turnId || !event?.stage) return;
-  const report = event.report || {};
+  const report = event.sync || event.report || {};
   const body = {
     mediaUrl, turnId: event.turnId, identityRef, stage: event.stage,
     atMs: Number.isFinite(event.atMs) ? event.atMs : performance.now(),
     ...(Number.isInteger(event.sequence) ? { sequence: event.sequence } : {}),
     ...(Number.isFinite(event.presentationTimeMs) ? { presentationTimeMs: event.presentationTimeMs } : {}),
+    ...(Number.isFinite(event.sync?.syncErrorMs) ? { syncErrorMs: event.sync.syncErrorMs } : {}),
     ...(Number.isFinite(report.syncErrorMs) ? { syncErrorMs: report.syncErrorMs } : {}),
     ...(Number.isInteger(report.droppedFrames) ? { droppedFrames: report.droppedFrames } : {}),
     ...(Number.isInteger(report.audioUnderruns) ? { audioUnderruns: report.audioUnderruns } : {}),
   };
   void fetch('/api/media/ack', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin', keepalive: true }).catch(() => {});
+  if (['playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'].includes(event.stage)) {
+    void fetch(`/api/media/jobs/${encodeURIComponent(event.turnId)}/event`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ turnId: event.turnId, outcome: event.stage }),
+      credentials: 'same-origin', keepalive: true,
+    }).catch(() => {});
+  }
 }
 function enterSession(identities) {
   for (const identity of identities || []) {

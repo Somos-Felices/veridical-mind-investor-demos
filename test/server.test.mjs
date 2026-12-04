@@ -317,7 +317,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false });
+  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
@@ -351,9 +351,14 @@ test('protected media is session-bound, expires, and ACKs only safe metrics to C
     enableMediaProvider: true,
     mediaProvider: { async generate(input) {
       providerInput.push(input);
+      const stream = async function* (text) {
+        const bytes = Buffer.from(text);
+        yield bytes.subarray(0, 4);
+        yield bytes.subarray(4);
+      };
       return {
-        audio: { data: Buffer.from('TEST ONLY audio'), mimeType: 'audio/wav' },
-        video: { data: Buffer.from('TEST ONLY video'), mimeType: 'video/mp4' },
+        audio: { data: stream('TEST ONLY audio'), mimeType: 'audio/wav' },
+        video: { data: stream('TEST ONLY video'), mimeType: 'video/mp4' },
       };
     } },
   });
@@ -378,21 +383,76 @@ test('protected media is session-bound, expires, and ACKs only safe metrics to C
   assert.equal((await fetch(`${app.origin}${audioPath}`, { headers: { cookie: other } })).status, 404);
   assert.equal((await fetch(`${app.origin}${audioPath}`)).status, 401);
 
+  const audioAck = await fetch(`${app.origin}/api/media/ack`, {
+    method: 'POST', headers: { cookie: owner, 'content-type': 'application/json' },
+    body: JSON.stringify({ mediaUrl: audioPath, turnId: result.turnId, identityRef: 'cristian', stage: 'audio_first_intelligible_presented', atMs: 100 }),
+  });
+  assert.equal(audioAck.status, 204);
   const ack = await fetch(`${app.origin}/api/media/ack`, {
     method: 'POST', headers: { cookie: owner, 'content-type': 'application/json' },
-    body: JSON.stringify({ mediaUrl: videoPath, turnId: result.turnId, identityRef: 'cristian', stage: 'video_first_frame_presented', atMs: 120, sequence: 2, droppedFrames: 3, audioUnderruns: 1, syncErrorMs: 25 }),
+    body: JSON.stringify({ mediaUrl: videoPath, turnId: result.turnId, identityRef: 'cristian', stage: 'video_frame_presented', atMs: 120, sequence: 2, droppedFrames: 3, audioUnderruns: 1, syncErrorMs: 25 }),
   });
   assert.equal(ack.status, 204);
-  const report = coreCalls.find(({ url }) => url.endsWith('/avatar/presentation'));
+  const report = coreCalls.filter(({ url }) => url.endsWith('/avatar/presentation')).at(-1);
   assert.ok(report);
   const safeMetrics = JSON.parse(report.init.body);
   assert.equal(safeMetrics.identity_ref, 'cristian');
   assert.equal(safeMetrics.dropped_frames, 3);
   assert.equal(safeMetrics.audio_underruns, 1);
+  assert.equal(safeMetrics.event_stage, 'video_frame_presented');
+  assert.deepEqual(safeMetrics.presentation_at_ms, {
+    audio_first_intelligible_presented: 100,
+    video_first_frame_presented: 120,
+  });
   assert.equal(JSON.stringify(safeMetrics).includes('TEST ONLY question'), false);
 
   time += 10_001;
   assert.equal((await fetch(`${app.origin}${audioPath}`, { headers: { cookie: owner } })).status, 404);
+});
+
+test('protected media storage scrubs expired and session-owned buffers', async (t) => {
+  const { InMemoryProtectedMediaStore } = await import('../server.mjs');
+  const store = new InMemoryProtectedMediaStore({ maxEntries: 2 });
+  const bytes = Buffer.from('synthetic');
+  store.put('synthetic-media', { sessionId: 'session-a', expiresAt: 100, asset: { data: bytes } }, 1);
+  assert.equal(store.get('synthetic-media', 99).sessionId, 'session-a');
+  store.deleteSession('session-a');
+  assert.equal(store.get('synthetic-media', 1), null);
+  assert.deepEqual(bytes, Buffer.alloc(bytes.length));
+});
+
+test('media job cancellation is session-bound and completion events are authenticated', async (t) => {
+  let started;
+  let resolveStarted;
+  started = new Promise((resolve) => { resolveStarted = resolve; });
+  let turnId;
+  const app = await setup(async () => Response.json(coreReply), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input, { signal }) {
+      turnId = input.turnId;
+      resolveStarted();
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('cancel'), { name: 'AbortError' })), { once: true }));
+    } },
+  });
+  t.after(app.close);
+  const { cookie } = await app.login();
+  const { cookie: other } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic question' }),
+  });
+  await started;
+  const forbidden = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie: other } });
+  assert.equal(forbidden.status, 404);
+  const cancelled = await fetch(`${app.origin}/api/media/jobs/${turnId}/cancel`, { method: 'POST', headers: { cookie } });
+  assert.equal(cancelled.status, 200);
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).media.reason, 'provider_cancelled');
+  const status = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie } });
+  assert.equal((await status.json()).state, 'cancelled');
 });
 
 test('provider timeout returns unavailable media without disrupting the Core transcript', async (t) => {
@@ -414,6 +474,31 @@ test('provider timeout returns unavailable media without disrupting the Core tra
   assert.equal(response.status, 200);
   assert.equal(body.answer, 'A source-grounded answer.');
   assert.equal(body.media.reason, 'provider_timeout');
+});
+
+test('provider stream is bounded by the generation timeout and abort signal', async (t) => {
+  const app = await setup(async () => Response.json(coreReply), {
+    INVESTOR_MEDIA_ENABLED: 'true', INVESTOR_MEDIA_TIMEOUT_MS: '500',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(_input, { signal }) {
+      const blocked = async function* () {
+        yield Buffer.from('synthetic prefix');
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+        yield Buffer.from('unreachable');
+      };
+      return { audio: { data: blocked(), mimeType: 'audio/wav' }, video: { data: Buffer.from('synthetic video'), mimeType: 'video/mp4' } };
+    } },
+  });
+  t.after(app.close);
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic question' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_timeout');
 });
 
 test('rate limits query traffic and clears the session cookie on sign out', async (t) => {
