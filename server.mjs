@@ -23,7 +23,7 @@ const MAX_BODY = 8_192;
 const MAX_MEDIA_ASSET_BYTES = 24 * 1024 * 1024;
 const MEDIA_MIME_TYPES = new Set(['audio/wav', 'audio/mpeg', 'audio/mp4', 'audio/webm', 'video/mp4', 'video/webm']);
 const MEDIA_ACK_STAGES = new Set([
-  'audio_first_intelligible_presented', 'video_first_frame_presented',
+  'audio_first_intelligible_presented', 'video_first_frame_presented', 'video_frame_presented',
   'playback_interrupted', 'playback_completed', 'audio_playback_failed',
   'video_playback_failed', 'network_interrupted',
   'audiovisual_sync_out_of_tolerance',
@@ -177,20 +177,87 @@ function publicResult(data) {
   };
 }
 
-function normalizeMediaAsset(asset, kind) {
+async function normalizeMediaAsset(asset, kind, signal) {
   if (!asset || !MEDIA_MIME_TYPES.has(asset.mimeType)) {
     throw new Error('media asset type is not allowed');
   }
   if ((kind === 'audio') !== asset.mimeType.startsWith('audio/')) {
     throw new Error('media asset kind does not match its type');
   }
-  const data = Buffer.isBuffer(asset.data)
-    ? asset.data
-    : asset.data instanceof Uint8Array ? Buffer.from(asset.data) : null;
+  let data;
+  if (Buffer.isBuffer(asset.data) || asset.data instanceof Uint8Array) {
+    data = Buffer.from(asset.data);
+  } else if (asset.data && typeof asset.data[Symbol.asyncIterator] === 'function') {
+    const chunks = []; let size = 0;
+    const iterator = asset.data[Symbol.asyncIterator]();
+    try {
+      while (true) {
+        const pending = Promise.resolve().then(() => iterator.next());
+        let abortHandler;
+        const aborted = signal ? new Promise((_, reject) => {
+          if (signal.aborted) reject(signal.reason || new DOMException('Media generation cancelled', 'AbortError'));
+          else {
+            abortHandler = () => reject(signal.reason || new DOMException('Media generation cancelled', 'AbortError'));
+            signal.addEventListener('abort', abortHandler, { once: true });
+          }
+        }) : new Promise(() => {});
+        let result;
+        try { result = await Promise.race([pending, aborted]); }
+        finally { if (abortHandler) signal.removeEventListener('abort', abortHandler); }
+        if (result.done) break;
+        const chunk = result.value;
+        if (!(Buffer.isBuffer(chunk) || chunk instanceof Uint8Array)) throw new Error('media stream chunk is invalid');
+        size += chunk.byteLength;
+        if (size > MAX_MEDIA_ASSET_BYTES) throw new Error('media asset size is invalid');
+        chunks.push(Buffer.from(chunk));
+      }
+      data = Buffer.concat(chunks, size);
+      for (const chunk of chunks) chunk.fill(0);
+    } catch (error) {
+      for (const chunk of chunks) chunk.fill(0);
+      Promise.resolve(iterator.return?.()).catch(() => {});
+      throw error;
+    }
+  } else {
+    data = null;
+  }
   if (!data || data.length === 0 || data.length > MAX_MEDIA_ASSET_BYTES) {
     throw new Error('media asset size is invalid');
   }
-  return { data, mimeType: asset.mimeType };
+  return { data: Buffer.from(data), mimeType: asset.mimeType };
+}
+
+export class InMemoryProtectedMediaStore {
+  constructor({ maxEntries = 256 } = {}) {
+    if (!Number.isSafeInteger(maxEntries) || maxEntries < 1 || maxEntries > 4096) throw new TypeError('Invalid protected media capacity.');
+    this.maxEntries = maxEntries;
+    this.entries = new Map();
+  }
+  prune(now = Date.now()) {
+    for (const [id, item] of this.entries) if (item.expiresAt <= now) this.delete(id);
+  }
+  put(id, item, now = Date.now()) {
+    this.prune(now);
+    if (this.entries.size >= this.maxEntries) throw new Error('protected media capacity is full');
+    this.entries.set(id, item);
+  }
+  get(id, now = Date.now()) {
+    const item = this.entries.get(id);
+    if (item?.expiresAt <= now) { this.delete(id); return null; }
+    return item || null;
+  }
+  delete(id) {
+    const item = this.entries.get(id);
+    if (item?.asset?.data) item.asset.data.fill(0);
+    this.entries.delete(id);
+  }
+  deleteSession(sessionId) {
+    for (const [id, item] of this.entries) if (item.sessionId === sessionId) this.delete(id);
+  }
+  deleteTurn(sessionId, turnId) {
+    for (const [id, item] of this.entries) if (item.sessionId === sessionId && item.turn?.turnId === turnId) this.delete(id);
+  }
+  get size() { return this.entries.size; }
 }
 
 function boundedMetric(value, max = 1_000_000) {
@@ -204,6 +271,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const coreKey = config.INVESTOR_DEMO_API_KEY || '';
   const now = options.now || (() => Date.now());
   const sessions = new Map();
+  const activeMediaJobs = new Map();
   // The production entry point has no provider adapter. Tests and a future
   // explicitly reviewed server adapter may opt in through trusted options.
   const mediaEnabled = config.INVESTOR_MEDIA_ENABLED === 'true'
@@ -213,7 +281,12 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
   const mediaProviderTimeoutMs = positiveInteger(config.INVESTOR_MEDIA_TIMEOUT_MS, 15_000, 500, 60_000);
   const maxMediaEntries = positiveInteger(config.INVESTOR_MEDIA_MAX_ENTRIES, 256, 1, 4096);
-  const mediaEntries = new Map();
+  const mediaStore = options.mediaStore || new InMemoryProtectedMediaStore({ maxEntries: maxMediaEntries * 2 });
+  if (typeof mediaStore.put !== 'function' || typeof mediaStore.get !== 'function'
+      || typeof mediaStore.deleteSession !== 'function' || typeof mediaStore.deleteTurn !== 'function'
+      || typeof mediaStore.prune !== 'function') {
+    throw new TypeError('Protected media store does not implement the required interface.');
+  }
   const sessionAttemptLimit = positiveInteger(config.INVESTOR_SESSION_RATE_LIMIT, DEFAULT_SESSION_ATTEMPT_LIMIT, 1, 100);
   const sessionWindowMs = positiveInteger(config.INVESTOR_SESSION_RATE_WINDOW_MS, DEFAULT_SESSION_WINDOW_MS, 1_000, 24 * 60 * 60_000);
   const maxActiveSessions = positiveInteger(config.INVESTOR_MAX_ACTIVE_SESSIONS, DEFAULT_MAX_ACTIVE_SESSIONS, 1, 10_000);
@@ -233,6 +306,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       dropped_frames: turn.droppedFrames,
       audio_underruns: turn.audioUnderruns,
       failure_category: turn.failureCategory,
+      event_stage: turn.eventStage,
     };
     try {
       await fetchImpl(`${coreUrl}/avatar/presentation`, {
@@ -248,7 +322,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     res.setHeader('x-request-id', requestId);
     try {
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey), coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider) });
+      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey), coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider), mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: activeMediaJobs.size });
       if (req.method === 'POST' && url.pathname === '/api/session') {
         if (!allowSessionAttempt(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Too many sign-in attempts. Please wait before trying again.');
@@ -276,23 +350,49 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           const id = readSessionId(req, secret, sessions);
           if (id) {
             sessions.delete(id);
-            for (const [mediaId, item] of mediaEntries) {
-              if (item.sessionId === id) mediaEntries.delete(mediaId);
-            }
+            mediaStore.deleteSession(id);
+            for (const [, entry] of activeMediaJobs) if (entry.sessionId === id) entry.job.cancellation.abort();
+            for (const [turnId, entry] of activeMediaJobs) if (entry.sessionId === id) activeMediaJobs.delete(turnId);
           }
         }
         res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
         return res.end();
       }
-      if (req.method === 'GET' && url.pathname.startsWith('/api/media/')) {
+      if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/') && url.pathname.endsWith('/cancel')) {
+        if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const sessionId = readSessionId(req, secret, sessions);
+        if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/cancel$/.exec(url.pathname);
+        if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        const entry = activeMediaJobs.get(match[1]);
+        if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        if (['completed', 'failed', 'cancelled'].includes(entry.job.state)) throw new HttpError(409, 'job_terminal', 'Media job has already finished.');
+        entry.job.cancellation.abort(new DOMException('Media job cancelled', 'AbortError'));
+        entry.job.state = 'cancelled';
+        mediaStore.deleteTurn(sessionId, match[1]);
+        return json(res, 200, { turnId: match[1], state: 'cancelled' });
+      }
+      if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/') && url.pathname.endsWith('/event')) {
+        if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const sessionId = readSessionId(req, secret, sessions);
+        if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/event$/.exec(url.pathname);
+        const body = await bodyJson(req);
+        const allowed = ['audio_first_intelligible_presented', 'video_first_frame_presented', 'playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'];
+        if (!match || body?.turnId !== match[1] || !allowed.includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
+        const entry = activeMediaJobs.get(match[1]);
+        if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        entry.job.state = body.outcome === 'playback_completed' ? 'completed' : body.outcome === 'playback_interrupted' ? 'cancelled' : body.outcome.includes('failed') || body.outcome === 'network_interrupted' || body.outcome === 'audiovisual_sync_out_of_tolerance' ? 'failed' : entry.job.state;
+        return json(res, 200, { turnId: match[1], state: entry.job.state });
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/api/media/') && !url.pathname.startsWith('/api/media/jobs/')) {
         if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const sessionId = readSessionId(req, secret, sessions);
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const match = /^\/api\/media\/([A-Za-z0-9_-]{32})$/.exec(url.pathname);
         if (!match) throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
-        const item = mediaEntries.get(match[1]);
+        const item = mediaStore.get(match[1], now());
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now()) {
-          if (item?.expiresAt <= now()) mediaEntries.delete(match[1]);
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
         }
         res.writeHead(200, {
@@ -317,28 +417,60 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!mediaMatch || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.turnId !== 'string' || !MEDIA_ACK_STAGES.has(body.stage) || boundedMetric(body.atMs, 1e9) === null) {
           throw new HttpError(400, 'invalid_acknowledgement', 'Playback acknowledgement is invalid.');
         }
-        const item = mediaEntries.get(mediaMatch[1]);
+        const item = mediaStore.get(mediaMatch[1], now());
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now() || item.identityRef !== body.identityRef || item.turn.turnId !== body.turnId) {
-          if (item?.expiresAt <= now()) mediaEntries.delete(mediaMatch[1]);
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
         }
         const turn = item.turn;
-        if (body.stage === 'audio_first_intelligible_presented' || body.stage === 'video_first_frame_presented') {
-          turn.presentationAtMs[body.stage] ??= body.atMs;
+        if (body.stage === 'audio_first_intelligible_presented' || body.stage === 'video_frame_presented') {
+          turn.presentationAtMs[body.stage === 'video_frame_presented' ? 'video_first_frame_presented' : body.stage] ??= body.atMs;
         }
-        if (body.stage === 'video_first_frame_presented') {
+        turn.eventStage = body.stage;
+        const active = activeMediaJobs.get(body.turnId);
+        if (active?.sessionId === sessionId) {
+          active.job.state = body.stage === 'playback_completed' ? 'completed'
+            : body.stage === 'playback_interrupted' ? 'cancelled'
+              : body.stage.endsWith('_failed') || body.stage === 'network_interrupted' || body.stage === 'audiovisual_sync_out_of_tolerance' ? 'failed'
+                : active.job.state;
+        }
+        if (body.stage === 'video_first_frame_presented' || body.stage === 'video_frame_presented') {
           const sequence = Number.isInteger(body.sequence) && body.sequence >= 0 ? body.sequence : null;
           if (sequence !== null) turn.videoSequence = Math.max(turn.videoSequence, sequence);
         }
         if (body.stage === 'playback_interrupted' || body.stage === 'playback_completed' || body.stage.endsWith('_failed') || body.stage === 'network_interrupted' || body.stage === 'audiovisual_sync_out_of_tolerance') {
-          turn.failureCategory = body.stage === 'playback_completed' ? null : body.stage;
+          turn.failureCategory = body.stage === 'playback_completed' ? 'playback_completed' : body.stage;
         }
         turn.syncErrorMs = boundedMetric(body.syncErrorMs, 60_000) ?? turn.syncErrorMs;
         turn.droppedFrames = Math.max(turn.droppedFrames, Number.isInteger(body.droppedFrames) && body.droppedFrames >= 0 ? Math.min(body.droppedFrames, 1_000_000) : 0);
         turn.audioUnderruns = Math.max(turn.audioUnderruns, Number.isInteger(body.audioUnderruns) && body.audioUnderruns >= 0 ? Math.min(body.audioUnderruns, 1_000_000) : 0);
         await reportCoreMediaMetrics(turn);
+        if (['playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'].includes(body.stage)) {
+          mediaStore.deleteTurn(sessionId, body.turnId);
+        }
         res.writeHead(204, { 'cache-control': 'no-store' });
         return res.end();
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/api/media/jobs/')) {
+        if (!secret || !readSessionId(req, secret, sessions)) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const sessionId = readSessionId(req, secret, sessions);
+        const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);
+        if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        const entry = activeMediaJobs.get(match[1]);
+        if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        return json(res, 200, { turnId: match[1], state: entry.job.state });
+      }
+      if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/')
+          && url.pathname.endsWith('/event')) {
+        if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const sessionId = readSessionId(req, secret, sessions);
+        if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/event$/.exec(url.pathname);
+        const body = await bodyJson(req);
+        if (!match || body?.turnId !== match[1] || !['audio_first_intelligible_presented', 'video_first_frame_presented', 'playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'].includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
+        const entry = activeMediaJobs.get(match[1]);
+        if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        entry.job.state = body.outcome === 'playback_completed' ? 'completed' : body.outcome === 'playback_interrupted' ? 'cancelled' : body.outcome.includes('failed') || body.outcome === 'network_interrupted' || body.outcome === 'audiovisual_sync_out_of_tolerance' ? 'failed' : entry.job.state;
+        return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'POST' && url.pathname === '/api/query') {
         const sessionId = secret ? readSessionId(req, secret, sessions) : null;
@@ -385,14 +517,23 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               identityRef: body.identityRef,
               turnId: result.turnId,
               runId: typeof data.trace?.run_id === 'string' ? data.trace.run_id : null,
+              mediaStatus: 'pending',
               presentationAtMs: {},
               syncErrorMs: null,
               droppedFrames: 0,
               audioUnderruns: 0,
               failureCategory: null,
               providerStatus: 'ready',
+              eventStage: null,
               videoSequence: 0,
             };
+            const job = { state: 'queued', cancellation: new AbortController() };
+            for (const [turnId, entry] of activeMediaJobs) {
+              if (entry.createdAt + mediaTtlMs <= now() || ['completed', 'failed', 'cancelled'].includes(entry.job.state) && activeMediaJobs.size >= 512) activeMediaJobs.delete(turnId);
+            }
+            if (activeMediaJobs.size >= 512) throw new Error('media job capacity is full');
+            const createdAt = now();
+            activeMediaJobs.set(result.turnId, { sessionId, job, createdAt });
             let timeout;
             const controller = new AbortController();
             requestAbort.signal.addEventListener('abort', () => controller.abort(), { once: true });
@@ -418,30 +559,37 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               }
             });
             try {
+              job.state = 'running';
+              const providerSignal = AbortSignal.any([controller.signal, job.cancellation.signal]);
               const generated = await Promise.race([
-                Promise.resolve().then(() => mediaProvider.generate({
-                  identityRef: body.identityRef,
-                  answer: result.answer,
-                  sources: result.sources,
-                  category: result.category,
-                  turnId: result.turnId,
-                }, { signal: controller.signal })),
+                Promise.resolve().then(async () => {
+                  const output = await mediaProvider.generate({
+                    identityRef: body.identityRef,
+                    answer: result.answer,
+                    sources: result.sources,
+                    category: result.category,
+                    turnId: result.turnId,
+                  }, { signal: providerSignal });
+                  return {
+                    ...output,
+                    audio: await normalizeMediaAsset(output?.audio, 'audio', providerSignal),
+                    video: await normalizeMediaAsset(output?.video, 'video', providerSignal),
+                  };
+                }),
                 timeoutPromise,
                 requestAborted,
               ]);
-              const audio = normalizeMediaAsset(generated?.audio, 'audio');
-              const video = normalizeMediaAsset(generated?.video, 'video');
-              for (const [mediaId, item] of mediaEntries) {
-                if (item.expiresAt <= now()) mediaEntries.delete(mediaId);
-              }
-              if (mediaEntries.size + 2 > maxMediaEntries) {
+              const audio = generated.audio;
+              const video = generated.video;
+              mediaStore.prune(now());
+              if (mediaStore.size + 2 > maxMediaEntries) {
                 throw new Error('protected media capacity is full');
               }
               const audioId = randomBytes(24).toString('base64url');
               const videoId = randomBytes(24).toString('base64url');
               const expiresAt = now() + mediaTtlMs;
-              mediaEntries.set(audioId, { sessionId, identityRef: body.identityRef, expiresAt, asset: audio, turn });
-              mediaEntries.set(videoId, { sessionId, identityRef: body.identityRef, expiresAt, asset: video, turn });
+              mediaStore.put(audioId, { sessionId, identityRef: body.identityRef, expiresAt, asset: audio, turn }, now());
+              mediaStore.put(videoId, { sessionId, identityRef: body.identityRef, expiresAt, asset: video, turn }, now());
               const offset = boundedMetric(generated.audioFirstIntelligibleOffsetMs, 60_000);
               result.media = {
                 status: 'ready',
@@ -452,9 +600,19 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                 syncToleranceMs: boundedMetric(generated.syncToleranceMs, 500) ?? 80,
                 expiresAt: new Date(expiresAt).toISOString(),
               };
+              turn.mediaStatus = 'ready';
+              job.state = 'ready';
             } catch (error) {
               if (requestAbort.signal.aborted) return;
+              if (job.cancellation.signal.aborted) {
+                turn.providerStatus = 'failed'; turn.failureCategory = 'playback_interrupted';
+                await reportCoreMediaMetrics(turn);
+                result.media = { status: 'unavailable', reason: 'provider_cancelled' };
+                return json(res, 200, result);
+              }
+              job.state = error?.name === 'TimeoutError' ? 'failed' : 'failed';
               turn.providerStatus = 'failed';
+              turn.mediaStatus = 'failed';
               turn.failureCategory = error?.name === 'TimeoutError' ? 'provider_timeout' : 'provider_failure';
               await reportCoreMediaMetrics(turn);
               result.media = {
@@ -464,6 +622,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             } finally {
               clearTimeout(timeout);
               controller.abort();
+              if (job.state === 'running') job.state = 'failed';
             }
           }
         } else {

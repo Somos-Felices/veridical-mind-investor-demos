@@ -35,6 +35,16 @@ Only same-origin `/api/media/` paths are allowed. The implemented route rechecks
 
 Media settings are server-only: `INVESTOR_MEDIA_ENABLED` defaults to `false`; `INVESTOR_MEDIA_TTL_MS` defaults to 300000; `INVESTOR_MEDIA_TIMEOUT_MS` defaults to 15000; and `INVESTOR_MEDIA_MAX_ENTRIES` defaults to 256. The production server registers no adapter. A real adapter must be reviewed, approved, registered server-side, and tested with approved assets before playback is available.
 
+### Storage and job lifecycle
+
+`InMemoryProtectedMediaStore` is the implemented storage adapter. It bounds entry count, copies validated bytes, expires assets, deletes per turn or session, and scrubs buffers on deletion. `/api/health` explicitly reports that storage is in-memory and non-durable. It is suitable for the current single-process deployment; a replacement backend must implement the same ownership, expiry, MIME/size and deletion behavior before horizontal scaling.
+
+Provider adapters may return a byte buffer or an async iterable for each media type. The server consumes iterable chunks with backpressure, checks cancellation and the 24 MB per-asset limit as bytes arrive, then stores the validated asset behind the protected route. It does not pass provider URLs through to the browser.
+
+Generation jobs are bounded, in-process and session-owned. `GET /api/media/jobs/<turnId>` reports state; `POST /api/media/jobs/<turnId>/cancel` aborts only the owning session's active provider signal. Session logout aborts that session's jobs and deletes its media. Browser terminal acknowledgements update job state and delete its media. These process-local records are not a durable distributed queue.
+
+The browser's `video_frame_presented` event is normalized to the first-frame metric while preserving its event stage. Audio/video ACKs, interruptions, completion and playback failures are authenticated against the media ID, session, identity and turn before the app forwards aggregate telemetry to the Core presentation endpoint. Browser-clock timestamps remain separate from Core monotonic stages; no cross-clock latency is computed without an offset measurement.
+
 ## Approval and provider decisions
 
 Before registering an adapter, obtain written likeness/voice and content permissions, approved final scripts/transcripts, allowed usage and retention, and disclosure scope for each person. Then present provider cost, credential needs, data retention/training, residency, and deletion terms for explicit selection. Until those steps and adapter integration are complete, media remains unavailable. No media provider credentials are required by the current app.
