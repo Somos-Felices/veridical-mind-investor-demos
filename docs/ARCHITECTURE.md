@@ -2,7 +2,7 @@
 
 ## 1. Architectural Goal
 
-Provide a clear, testable architecture for the two investor demos while
+Provide a clear, testable architecture for four identity-specific investor pathways while
 reusing the existing Veridical Mind core where appropriate.
 
 The architecture must preserve evidence traceability, server-side corpus
@@ -16,11 +16,11 @@ before code changes are made.
 ### A. Investor Interface
 
 Responsibilities:
-- Let the user select the Cristián or music producer demo.
+- Let the user select one of four Core identities and display its server-provided readiness.
 - Accept a user question.
 - Display the answer and supporting source references.
 - Display an appropriate insufficient-evidence response.
-- Keep the selected demo explicit throughout the request.
+- Keep the selected identity explicit throughout the request.
 
 The exact avatar, voice, and real-time interaction requirements remain
 pending confirmation.
@@ -42,10 +42,12 @@ provided by the caller.
 
 Each demo must retrieve information only from its authorized corpus.
 
-Proposed logical corpus boundaries:
+The identity keys accepted by Core are:
 
 - `cristian`
-- `music_producer`
+- `karen_neumann`
+- `demian_muller`
+- `marcela_thais`
 
 These names are illustrative logical identifiers, not final Qdrant
 collection names or deployment configuration.

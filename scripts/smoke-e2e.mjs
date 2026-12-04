@@ -105,6 +105,10 @@ if (configurationError) {
       const error = await readJson(login);
       throw new Error(`Login returned HTTP ${login.status}${error?.error?.code ? ` (${error.error.code})` : ''}. Check the app session configuration.`);
     }
+    const loginBody = await readJson(login);
+    if (!loginBody?.identities?.some((identity) => identity.identityRef === 'cristian' && identity.readiness === 'operational')) {
+      throw new Error('Cristian is not enabled for queries. Verify his approved corpus, permissions, and Core identity mapping before adding cristian to INVESTOR_VERIFIED_IDENTITIES.');
+    }
     const cookie = cookiePair(login);
     const setCookie = login.headers.get('set-cookie') || '';
     if (!cookie || !/HttpOnly/i.test(setCookie) || !/SameSite=Strict/i.test(setCookie)) {
@@ -121,39 +125,38 @@ if (configurationError) {
 
     let fullGenerationVerified = true;
     let transportVerified = true;
-    for (const [demoId, question] of [
+    for (const [identityRef, question] of [
       ['cristian', 'Summarize the approved Veridical Mind product explanation for this investor demo.'],
-      ['music_producer', 'Summarize the producer’s approved eight-step production method in its confirmed order.'],
     ]) {
       let response;
       try {
         response = await fetch(`${appUrl}/api/query`, {
           method: 'POST',
           headers: { 'content-type': 'application/json', cookie },
-          body: JSON.stringify({ demoId, question }),
+          body: JSON.stringify({ identityRef, question }),
           signal: AbortSignal.timeout(25_000),
         });
       } catch {
         transportVerified = false;
         fullGenerationVerified = false;
-        console.error(`${demoId}: app query request failed before receiving a response.`);
+        console.error(`${identityRef}: app query request failed before receiving a response.`);
         continue;
       }
       const result = await readJson(response);
       if (!response.ok) {
         transportVerified = false;
         fullGenerationVerified = false;
-        console.error(`${demoId}: app query returned HTTP ${response.status}${result?.error?.code ? ` (${result.error.code})` : ''}. Verify core reachability and core credentials on the app server.`);
+        console.error(`${identityRef}: app query returned HTTP ${response.status}. Verify Core reachability and server credentials.`);
         continue;
       }
       if (!result || !['answered', 'insufficient'].includes(result.status) || !['invoked', 'not_invoked'].includes(result.generation) || !Array.isArray(result.sources)) {
         transportVerified = false;
         fullGenerationVerified = false;
-        console.error(`${demoId}: app returned an invalid query response shape.`);
+        console.error(`${identityRef}: app returned an invalid query response shape.`);
         continue;
       }
       const substantive = result.status === 'answered' && result.generation === 'invoked' && result.sources.length > 0;
-      console.log(`${demoId}: HTTP 200; ${result.status}; generation ${result.generation}; sources ${result.sources.length}.`);
+      console.log(`${identityRef}: HTTP 200; ${result.status}; generation ${result.generation}; sources ${result.sources.length}.`);
       if (!substantive) fullGenerationVerified = false;
     }
 
@@ -161,9 +164,9 @@ if (configurationError) {
     if (!transportVerified) {
       fail('The app session worked, but core end-to-end connectivity/routing did not pass. See the per-endpoint diagnostics above.');
     } else if (!fullGenerationVerified && !READINESS_MODE) {
-      fail('Both demo endpoints responded, but at least one did not return a sourced answer with generation invoked. Insufficient evidence is a valid refusal, not proof that live generation works. Verify approved corpus records and core model configuration.', 2);
+      fail('Cristian returned no sourced answer with generation invoked. Insufficient evidence is a valid refusal, not proof that live generation works. Verify approved corpus records and Core model configuration.', 2);
     } else {
-      console.log(READINESS_MODE ? 'PASS: pre-ingestion readiness verified. Both demo routes and core are reachable; corpus ingestion and sourced generation remain pending.' : 'PASS: both demo routes returned sourced answers and the core reported generation invoked.');
+      console.log(READINESS_MODE ? 'PASS: Cristian route and Core are reachable; this mode does not certify FMT evidence or production readiness.' : 'PASS: Cristian returned a sourced answer and the Core reported generation invoked.');
     }
   } catch (error) {
     fail(error?.message || 'Unexpected smoke-test failure.');

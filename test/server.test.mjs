@@ -6,6 +6,7 @@ const config = {
   NODE_ENV: 'test', INVESTOR_DEMO_ACCESS_CODE: 'local-test-code',
   INVESTOR_SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
   CORE_API_URL: 'http://core.test', INVESTOR_DEMO_API_KEY: 'server-only-test-token',
+  INVESTOR_VERIFIED_IDENTITIES: 'cristian',
 };
 const coreReply = {
   category: 'A', response: 'A source-grounded answer.', llm_invoked: true, icr: 0.8,
@@ -25,19 +26,19 @@ async function setup(fetchImpl = async () => Response.json(coreReply), configOve
   return { origin, close, login };
 }
 
-test('proxies the selected demo, keeps the core key server-side, and filters public output', async (t) => {
+test('proxies the selected Cristian identity through Core investor query, and filters public output', async (t) => {
   let captured;
   const app = await setup(async (url, init) => { captured = { url, ...init }; return Response.json(coreReply); });
   t.after(app.close);
   const { cookie } = await app.login();
-  const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'music_producer', question: 'Explain the process.' }) });
+  const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Explain the FMT source.' }) });
   const body = await res.json();
   assert.equal(res.status, 200);
   assert.match(res.headers.get('x-request-id'), /^[0-9a-f-]{36}$/);
   assert.equal(captured.url, 'http://core.test/investor-demo/query');
   assert.equal(captured.headers.authorization, 'Bearer server-only-test-token');
   assert.equal(captured.headers['x-request-id'], res.headers.get('x-request-id'));
-  assert.equal(captured.body, JSON.stringify({ demo_id: 'music_producer', query: 'Explain the process.' }));
+  assert.equal(captured.body, JSON.stringify({ demo_id: 'cristian', query: 'Explain the FMT source.' }));
   assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
   const { turnId, ...publicBody } = body;
   assert.deepEqual(publicBody, { answer: 'A source-grounded answer.', category: 'A', llmInvoked: true, status: 'answered', generation: 'invoked', sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }], media: { status: 'unavailable', reason: 'provider_not_configured' } });
@@ -47,22 +48,66 @@ test('proxies the selected demo, keeps the core key server-side, and filters pub
   assert.equal(JSON.stringify(body).includes('server-only-test-token'), false);
 });
 
-test('requires a valid session and rejects invalid demos and extra fields', async (t) => {
+test('requires a valid session and rejects unknown identities, legacy identity, and client-controlled fields', async (t) => {
   let called = 0;
   const app = await setup(async () => { called++; return Response.json(coreReply); });
   t.after(app.close);
-  const noSession = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Question?' }) });
+  const noSession = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }) });
   assert.equal(noSession.status, 401);
   const { cookie } = await app.login();
   for (const body of [
-    { demoId: 'invented', question: 'Question?' },
-    { demoId: 'cristian', question: 'Question?', corpusId: 'producer-corpus' },
-    { demoId: 'cristian', question: 'Question?', sourceDoc: 'private-source' },
-    { demoId: 'cristian', question: '  ' },
+    { identityRef: 'invented', question: 'Question?' },
+    { identityRef: 'music_producer', question: 'Question?' },
+    { identityRef: 'cristian', question: 'Question?', corpusId: 'other-corpus' },
+    { identityRef: 'cristian', question: 'Question?', collectionName: 'other-collection' },
+    { identityRef: 'cristian', question: 'Question?', voiceId: 'other-voice' },
+    { identityRef: 'cristian', question: 'Question?', avatarId: 'other-avatar' },
+    { identityRef: 'cristian', question: 'Question?', providerVoiceId: 'other-voice' },
+    { identityRef: 'cristian', question: 'Question?', providerAvatarId: 'other-avatar' },
+    { identityRef: 'cristian', question: 'Question?', sourceDoc: 'private-source' },
+    { identityRef: 'cristian', question: '  ' },
   ]) {
     const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal(res.status, 400);
   }
+  assert.equal(called, 0);
+});
+
+test('reports readiness and fails closed for unverified identities', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); });
+  t.after(app.close);
+  const { response: loginResponse, cookie } = await app.login();
+  const session = await loginResponse.json();
+  assert.deepEqual(session.identities, [
+    { identityRef: 'cristian', readiness: 'operational' },
+    { identityRef: 'karen_neumann', readiness: 'onboarding_pending' },
+    { identityRef: 'demian_muller', readiness: 'not_onboarded' },
+    { identityRef: 'marcela_thais', readiness: 'not_onboarded' },
+  ]);
+  const unavailable = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'karen_neumann', question: 'Question?' }),
+  });
+  assert.equal(unavailable.status, 503);
+  assert.equal((await unavailable.json()).error.code, 'identity_not_ready');
+  assert.equal(called, 0);
+});
+
+test('Cristian remains a non-operational development target until explicitly verified', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); }, { INVESTOR_VERIFIED_IDENTITIES: '' });
+  t.after(app.close);
+  const { response: loginResponse, cookie } = await app.login();
+  const session = await loginResponse.json();
+  assert.equal(session.identities[0].readiness, 'development_target');
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }),
+  });
+  assert.equal(query.status, 503);
   assert.equal(called, 0);
 });
 
@@ -73,7 +118,7 @@ test('rejects malformed, oversized, and overlong app requests', async (t) => {
   const oversized = await fetch(`${app.origin}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accessCode: 'x'.repeat(9_000) }) });
   assert.equal(oversized.status, 413);
   const { cookie } = await app.login();
-  const overlong = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'q'.repeat(4_001) }) });
+  const overlong = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'q'.repeat(4_001) }) });
   assert.equal(overlong.status, 400);
 });
 
@@ -81,14 +126,14 @@ test('preserves core insufficient-evidence status and source references', async 
   const app = await setup(async () => Response.json({ ...coreReply, category: 'C', llm_invoked: false, response: 'There is not enough evidence.' }));
   t.after(app.close);
   const { cookie } = await app.login();
-  const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Unsupported question?' }) });
+  const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Unsupported question?' }) });
   const body = await res.json();
   assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
   const { turnId, ...publicBody } = body;
   assert.deepEqual(publicBody, {
     answer: 'There is not enough evidence.', category: 'C', llmInvoked: false, status: 'insufficient', generation: 'not_invoked',
     sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }],
-    media: { status: 'unavailable', reason: 'provider_not_configured' },
+    media: { status: 'unavailable', reason: 'core_not_authorized' },
   });
 });
 
@@ -155,7 +200,7 @@ test('maps core authentication, timeout, and unavailable states to safe errors',
   ]) {
     const app = await setup(fetchImpl); t.after(app.close);
     const { cookie } = await app.login();
-    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Question?' }) });
+    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }) });
     const raw = await res.text(); const body = JSON.parse(raw); assert.equal(res.status, status); assert.equal(body.error.code, code); assert.equal(raw.includes('network detail'), false);
   }
 });
@@ -170,7 +215,7 @@ test('rejects malformed core response categories and evidence safely', async (t)
   ]) {
     const app = await setup(async () => Response.json(response)); t.after(app.close);
     const { cookie } = await app.login();
-    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Question?' }) });
+    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }) });
     const body = await res.json();
     assert.equal(res.status, 502);
     assert.equal(body.error.code, 'invalid_core_response');
@@ -193,11 +238,11 @@ test('keeps signed session cookie flags and revokes it at logout', async (t) => 
   assert.match(setCookie, /HttpOnly/);
   assert.match(setCookie, /SameSite=Strict/);
   assert.match(setCookie, /Secure/);
-  const before = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Question?' }) });
+  const before = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }) });
   assert.equal(before.status, 200);
   const logout = await fetch(`${app.origin}/api/session/end`, { method: 'POST', headers: { cookie } });
   assert.equal(logout.status, 204);
-  const after = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'Question?' }) });
+  const after = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }) });
   assert.equal(after.status, 401);
 });
 
@@ -234,10 +279,10 @@ test('login and query limiters remain independent', async (t) => {
   t.after(app.close);
   const { cookie } = await app.login(); // One login attempt.
   for (let i = 0; i < 24; i++) {
-    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: `Question ${i}?` }) });
+    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: `Question ${i}?` }) });
     assert.equal(res.status, 200);
   }
-  const queryLimited = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'One more question?' }) });
+  const queryLimited = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'One more question?' }) });
   assert.equal(queryLimited.status, 429);
   const loginStillAllowed = await fetch(`${app.origin}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accessCode: 'wrong' }) });
   assert.equal(loginStillAllowed.status, 401);
@@ -260,31 +305,130 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.equal(page.status, 200);
   assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
   assert.match(html, /Cristián Núñez/);
-  assert.match(html, /Music producer/);
+  assert.match(html, /Karen Neumann/);
+  assert.match(html, /Demian Müller/);
+  assert.match(html, /Marcela Thais/);
+  assert.doesNotMatch(html, /music_producer|Music producer/);
   assert.match(html, /NOT A LIKENESS/);
   const script = await fetch(`${app.origin}/app.js`);
   assert.equal(script.status, 200);
   assert.match(script.headers.get('content-type'), /javascript/);
   const scriptText = await script.text();
-  assert.match(scriptText, /Approved sources for this experience are still being prepared/);
-  assert.match(scriptText, /References appear when available/);
+  assert.match(scriptText, /approved corpus and server configuration must be verified/);
+  assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked' });
+  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false });
+});
+
+test('media provider stays disabled without explicit server gate', async (t) => {
+  let providerCalls = 0;
+  const app = await setup(async () => Response.json(coreReply), {}, {
+    mediaProvider: { async generate() { providerCalls++; return {}; } },
+  });
+  t.after(app.close);
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.mediaProviderConfigured, false);
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }),
+  });
+  const body = await response.json();
+  assert.equal(body.media.reason, 'provider_not_configured');
+  assert.equal(providerCalls, 0);
+});
+
+test('protected media is session-bound, expires, and ACKs only safe metrics to Core', async (t) => {
+  let time = Date.now();
+  const coreCalls = [];
+  const providerInput = [];
+  const app = await setup(async (url, init) => {
+    coreCalls.push({ url, init });
+    if (url.endsWith('/avatar/presentation')) return new Response('', { status: 204 });
+    return Response.json({ ...coreReply, trace: { run_id: 'test-run-id' } });
+  }, { INVESTOR_MEDIA_ENABLED: 'true', INVESTOR_MEDIA_TTL_MS: '10000' }, {
+    now: () => time,
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input) {
+      providerInput.push(input);
+      return {
+        audio: { data: Buffer.from('TEST ONLY audio'), mimeType: 'audio/wav' },
+        video: { data: Buffer.from('TEST ONLY video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+  const { cookie: owner } = await app.login();
+  const { cookie: other } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST', headers: { cookie: owner, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'TEST ONLY question' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media?.status, 'ready', JSON.stringify(result));
+  assert.equal(providerInput.length, 1);
+  assert.deepEqual(Object.keys(providerInput[0]).sort(), ['answer', 'category', 'identityRef', 'sources', 'turnId']);
+  const audioPath = result.media.audioUrl;
+  const videoPath = result.media.videoUrl;
+  const protectedAudio = await fetch(`${app.origin}${audioPath}`, { headers: { cookie: owner } });
+  assert.equal(protectedAudio.status, 200);
+  assert.match(protectedAudio.headers.get('cache-control'), /no-store/);
+  assert.equal(await protectedAudio.text(), 'TEST ONLY audio');
+  assert.equal((await fetch(`${app.origin}${audioPath}`, { headers: { cookie: other } })).status, 404);
+  assert.equal((await fetch(`${app.origin}${audioPath}`)).status, 401);
+
+  const ack = await fetch(`${app.origin}/api/media/ack`, {
+    method: 'POST', headers: { cookie: owner, 'content-type': 'application/json' },
+    body: JSON.stringify({ mediaUrl: videoPath, turnId: result.turnId, identityRef: 'cristian', stage: 'video_first_frame_presented', atMs: 120, sequence: 2, droppedFrames: 3, audioUnderruns: 1, syncErrorMs: 25 }),
+  });
+  assert.equal(ack.status, 204);
+  const report = coreCalls.find(({ url }) => url.endsWith('/avatar/presentation'));
+  assert.ok(report);
+  const safeMetrics = JSON.parse(report.init.body);
+  assert.equal(safeMetrics.identity_ref, 'cristian');
+  assert.equal(safeMetrics.dropped_frames, 3);
+  assert.equal(safeMetrics.audio_underruns, 1);
+  assert.equal(JSON.stringify(safeMetrics).includes('TEST ONLY question'), false);
+
+  time += 10_001;
+  assert.equal((await fetch(`${app.origin}${audioPath}`, { headers: { cookie: owner } })).status, 404);
+});
+
+test('provider timeout returns unavailable media without disrupting the Core transcript', async (t) => {
+  const app = await setup(async () => Response.json(coreReply), {
+    INVESTOR_MEDIA_ENABLED: 'true', INVESTOR_MEDIA_TIMEOUT_MS: '500',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(_input, { signal }) {
+      return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true }));
+    } },
+  });
+  t.after(app.close);
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Question?' }),
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.answer, 'A source-grounded answer.');
+  assert.equal(body.media.reason, 'provider_timeout');
 });
 
 test('rate limits query traffic and clears the session cookie on sign out', async (t) => {
   const app = await setup(); t.after(app.close);
   const { cookie } = await app.login();
   for (let i = 0; i < 24; i++) {
-    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: `Question ${i}?` }) });
+    const res = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: `Question ${i}?` }) });
     assert.equal(res.status, 200);
   }
-  const limited = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'One more question?' }) });
+  const limited = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'One more question?' }) });
   assert.equal(limited.status, 429);
   const logout = await fetch(`${app.origin}/api/session/end`, { method: 'POST', headers: { cookie } });
   assert.equal(logout.status, 204);
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
-  const revoked = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ demoId: 'cristian', question: 'After logout?' }) });
+  const revoked = await fetch(`${app.origin}/api/query`, { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ identityRef: 'cristian', question: 'After logout?' }) });
   assert.equal(revoked.status, 401);
 });
 
