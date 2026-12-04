@@ -1,8 +1,8 @@
 # Approved Avatar Media Integration Boundary
 
-This describes the app/server contract for a future approved media adapter. It does not select or integrate a provider. No image, voice, video, or transcript is sent to an external media service by the current app.
+This describes the app/server contract and protected playback path. It does not select or integrate a provider. The production entry point does not register a media adapter, and no image, voice, video, or transcript is sent to an external media service by the current app.
 
-The response status vocabulary is `unavailable` (current, with `provider_not_configured`), `not_configured`, `processing`, `ready`, or `failed`, as applicable to a real adapter. The current UI supports only the unavailable state; a future adapter must add explicit processing and failure handling before enabling playback.
+The response status vocabulary is `unavailable` (current, with a reason), `ready`, and failure states. `INVESTOR_MEDIA_ENABLED=true` alone cannot enable media: `createServer` also requires a trusted adapter registration. The production entry point currently provides none. Deterministic tests inject an in-process adapter to verify media authorization, session protection, expiry, and browser acknowledgements; this does not enable production media.
 
 ## Current response
 
@@ -18,7 +18,7 @@ The transcript remains the core answer. A future media response must not change 
 
 An approved server-side adapter may receive only the selected server-validated `identityRef`, grounded answer text, and sanitized source references. It must use only the portrait/video/voice assets and disclosure permissions authorized for that person. It must return media through a same-origin, session-protected app playback route; do not return arbitrary third-party URLs to the browser.
 
-The eventual ready response shape is:
+With an approved adapter registered, the ready response shape is:
 
 ```json
 {
@@ -31,11 +31,13 @@ The eventual ready response shape is:
 }
 ```
 
-Only approved same-origin `/api/media/` paths are allowed. The media route must recheck the active session and demo authorization, stream an allowlisted media type, avoid caching private media publicly, enforce expiry and size limits, and never log signed media tokens or personal source content. The UI should retain the transcript and source list when playback fails, and expose native controls/replay only when a ready response is present. A returned video must be tested for synchronization before it is described as lip-synced.
+Only same-origin `/api/media/` paths are allowed. The implemented route rechecks the active session and media owner, serves allowlisted media types, sets private no-store headers, and enforces expiry and a 24 MB asset limit. `POST /api/media/ack` binds playback metrics to the active session, identity, turn, and media item, then forwards only allowlisted aggregate metrics to Core MRM. The UI retains the transcript and source list when playback fails. Browser media timing is not a measured end-to-end Core latency unless clock domains are aligned. A returned video must be tested for synchronization before it is described as lip-synced.
+
+Media settings are server-only: `INVESTOR_MEDIA_ENABLED` defaults to `false`; `INVESTOR_MEDIA_TTL_MS` defaults to 300000; `INVESTOR_MEDIA_TIMEOUT_MS` defaults to 15000; and `INVESTOR_MEDIA_MAX_ENTRIES` defaults to 256. The production server registers no adapter. A real adapter must be reviewed, approved, registered server-side, and tested with approved assets before playback is available.
 
 ## Approval and provider decisions
 
-Before implementing an adapter, obtain written likeness/voice and content permissions, approved final scripts/transcripts, allowed usage and retention, and disclosure scope for each person. Then present provider cost, credential needs, data retention/training, residency, and deletion terms for explicit selection. Until those steps are complete, `provider_not_configured` is the correct state. No media provider credentials are required by the current app.
+Before registering an adapter, obtain written likeness/voice and content permissions, approved final scripts/transcripts, allowed usage and retention, and disclosure scope for each person. Then present provider cost, credential needs, data retention/training, residency, and deletion terms for explicit selection. Until those steps and adapter integration are complete, media remains unavailable. No media provider credentials are required by the current app.
 
 ## Owner audiovisual requirement — 28 November 2026
 
