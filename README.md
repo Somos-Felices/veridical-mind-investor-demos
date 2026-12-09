@@ -20,7 +20,7 @@ Run `npm run smoke:e2e` for an explicit local end-to-end check. It reads `.env` 
 - Access-code entry with an eight-hour signed, HttpOnly, SameSite session cookie.
 - Four labelled identities with explicit server-provided readiness states; unverified identities cannot be queried.
 - Switching identities clears the visible conversation and interrupts existing avatar playback.
-- Strict question request validation, server-side rate limiting, upstream timeout/error handling, and filtered evidence references.
+- Strict question request validation, server-side rate limiting, configurable Core upstream timeout for local inference, safe error handling, and filtered evidence references.
 - Text answers and source references from the core. The current project has no approved personal media or avatar-rendering integration.
 
 See [docs/CORE_INTEGRATION.md](docs/CORE_INTEGRATION.md) for the verified core contract, isolation boundary, deployment dependencies, and remaining avatar decisions.
