@@ -269,6 +269,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const accessCode = config.INVESTOR_DEMO_ACCESS_CODE || '';
   const coreUrl = (config.CORE_API_URL || '').replace(/\/$/, '');
   const coreKey = config.INVESTOR_DEMO_API_KEY || '';
+  // Core may execute a private local model. Give it more time than the default
+  // Ollama generation budget while retaining a configurable upper bound.
+  const coreQueryTimeoutMs = positiveInteger(
+    config.INVESTOR_CORE_QUERY_TIMEOUT_MS,
+    150_000,
+    1_000,
+    600_000,
+  );
   const now = options.now || (() => Date.now());
   const sessions = new Map();
   const activeMediaJobs = new Map();
@@ -493,7 +501,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
             method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
-            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(20_000), requestAbort.signal]),
+            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal]),
           });
         } catch (e) {
           throw new HttpError(e?.name === 'TimeoutError' ? 504 : 502, e?.name === 'TimeoutError' ? 'core_timeout' : 'core_unavailable', e?.name === 'TimeoutError' ? 'The knowledge service took too long. Try again.' : 'The knowledge service is temporarily unavailable. Try again.');
