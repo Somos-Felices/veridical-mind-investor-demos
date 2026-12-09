@@ -205,6 +205,36 @@ test('maps core authentication, timeout, and unavailable states to safe errors',
   }
 });
 
+test('uses the configured Core query timeout for slow local generation', async (t) => {
+  let capturedSignal;
+  const app = await setup(async (_url, init) => {
+    capturedSignal = init.signal;
+    return await new Promise((_, reject) => {
+      if (init.signal.aborted) {
+        reject(init.signal.reason);
+        return;
+      }
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+    });
+  }, { INVESTOR_CORE_QUERY_TIMEOUT_MS: '1000' });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const startedAt = Date.now();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Use the configured local model timeout.' }),
+  });
+  const elapsedMs = Date.now() - startedAt;
+  const body = await response.json();
+
+  assert.equal(response.status, 504);
+  assert.equal(body.error.code, 'core_timeout');
+  assert.ok(capturedSignal?.aborted);
+  assert.ok(elapsedMs >= 900 && elapsedMs < 4_000, `timeout fired after ${elapsedMs}ms`);
+});
+
 test('rejects malformed core response categories and evidence safely', async (t) => {
   for (const response of [
     { ...coreReply, category: 'Z' },
