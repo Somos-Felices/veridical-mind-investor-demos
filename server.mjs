@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createHmac, timingSafeEqual, randomBytes, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { participantConsentAuthorized, RESTRICTED_PARTICIPANTS } from './src/participant-consent.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -95,10 +96,14 @@ function getIdentityReadiness(config) {
       'Avatar readiness configuration is invalid.',
     );
   }
-  return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => ({
-    identityRef,
-    readiness: verified.has(identityRef) ? 'operational' : defaultReadiness,
-  }));
+  return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => {
+    const consented = !RESTRICTED_PARTICIPANTS.has(identityRef)
+      || participantConsentAuthorized(config, identityRef, ['retrieval', 'ai_processing']);
+    return {
+      identityRef,
+      readiness: verified.has(identityRef) && consented ? 'operational' : defaultReadiness,
+    };
+  });
 }
 
 export function createRateLimiter({
@@ -403,6 +408,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now()) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
         }
+        if (RESTRICTED_PARTICIPANTS.has(item.identityRef)
+            && !participantConsentAuthorized(config, item.identityRef, [
+              'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
+              'voice_generation', 'avatar_rendering',
+            ], now())) {
+          mediaStore.delete(match[1]);
+          throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media access.');
+        }
         res.writeHead(200, {
           'content-type': item.asset.mimeType,
           'content-length': item.asset.data.length,
@@ -428,6 +441,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         const item = mediaStore.get(mediaMatch[1], now());
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now() || item.identityRef !== body.identityRef || item.turn.turnId !== body.turnId) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
+        }
+        if (RESTRICTED_PARTICIPANTS.has(item.identityRef)
+            && !participantConsentAuthorized(config, item.identityRef, [
+              'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
+              'voice_generation', 'avatar_rendering',
+            ], now())) {
+          mediaStore.delete(mediaMatch[1]);
+          throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media acknowledgement.');
         }
         const turn = item.turn;
         if (body.stage === 'audio_first_intelligible_presented' || body.stage === 'video_frame_presented') {
@@ -515,6 +536,12 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (result.category === 'A' || result.category === 'B') {
           if (!result.llmInvoked) {
             result.media = { status: 'unavailable', reason: 'core_not_authorized' };
+          } else if (RESTRICTED_PARTICIPANTS.has(body.identityRef)
+              && !participantConsentAuthorized(config, body.identityRef, [
+                'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
+                'voice_generation', 'avatar_rendering',
+              ], now())) {
+            result.media = { status: 'unavailable', reason: 'participant_consent_not_authorized' };
           } else if (!mediaEnabled) {
             result.media = { status: 'unavailable', reason: 'provider_not_configured' };
           } else if (!mediaProvider) {
@@ -647,6 +674,8 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!body || Object.keys(body).length !== 2 || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.question !== 'string' || !body.question.trim() || body.question.length > 4_000) {
           throw new HttpError(400, 'invalid_request', 'Choose a configured avatar and enter a question of up to 4,000 characters.');
         }
+        // Synthetic fixtures are not participant data; this route must remain bound
+        // to Core's synthetic-only retrieval and synthetic media adapters.
         if (!coreUrl || !coreKey) throw new HttpError(503, 'core_unconfigured', 'The Veridical Mind knowledge service is not configured.');
         let upstream;
         try {
