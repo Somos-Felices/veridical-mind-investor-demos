@@ -395,6 +395,13 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match || body?.turnId !== match[1] || !allowed.includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
+            && !participantConsentAuthorized(config, entry.identityRef, [
+              'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
+              'voice_generation', 'avatar_rendering',
+            ], now())) {
+          throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media events.');
+        }
         entry.job.state = body.outcome === 'playback_completed' ? 'completed' : body.outcome === 'playback_interrupted' ? 'cancelled' : body.outcome.includes('failed') || body.outcome === 'network_interrupted' || body.outcome === 'audiovisual_sync_out_of_tolerance' ? 'failed' : entry.job.state;
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
@@ -486,6 +493,13 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
+            && !participantConsentAuthorized(config, entry.identityRef, [
+              'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
+              'voice_generation', 'avatar_rendering',
+            ], now())) {
+          throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media job access.');
+        }
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/')
@@ -568,7 +582,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             }
             if (activeMediaJobs.size >= 512) throw new Error('media job capacity is full');
             const createdAt = now();
-            activeMediaJobs.set(result.turnId, { sessionId, job, createdAt });
+            activeMediaJobs.set(result.turnId, { sessionId, identityRef: body.identityRef, job, createdAt });
             let timeout;
             const controller = new AbortController();
             requestAbort.signal.addEventListener('abort', () => controller.abort(), { once: true });
