@@ -95,6 +95,29 @@ test('reports readiness and fails closed for unverified identities', async (t) =
   assert.equal(called, 0);
 });
 
+test('K/D/M identities remain blocked even when the deployment allowlist marks them verified without individual written consent', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); }, {
+    INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann,demian_muller,marcela_thais',
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, { enableMediaProvider: true, mediaProvider: { approved: true, generate: async () => { called++; return {}; } } });
+  t.after(app.close);
+  const { response, cookie } = await app.login();
+  const session = await response.json();
+  for (const identityRef of ['karen_neumann', 'demian_muller', 'marcela_thais']) {
+    const readiness = session.identities.find((item) => item.identityRef === identityRef);
+    assert.notEqual(readiness.readiness, 'operational');
+    const query = await fetch(`${app.origin}/api/query`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ identityRef, question: 'Synthetic test question?' }),
+    });
+    assert.equal(query.status, 503);
+    assert.equal((await query.json()).error.code, 'identity_not_ready');
+  }
+  assert.equal(called, 0);
+});
+
 test('Cristian remains a non-operational development target until explicitly verified', async (t) => {
   let called = 0;
   const app = await setup(async () => { called++; return Response.json(coreReply); }, { INVESTOR_VERIFIED_IDENTITIES: '' });
