@@ -37,8 +37,8 @@ function withRegistry(registry, fn) {
   writeFileSync(registryPath, JSON.stringify(registry), 'utf8');
   try {
     return fn({
-      INVESTOR_CONSENT_REGISTRY_PATH: registryPath,
-      INVESTOR_CONSENT_REGISTRY_HMAC_KEY: secret,
+      VM_PARTICIPANT_CONSENT_REGISTRY_PATH: registryPath,
+      VM_PARTICIPANT_CONSENT_HMAC_KEY: secret,
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });
