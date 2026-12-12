@@ -42,8 +42,8 @@ export function participantConsentAuthorized(
   const required = new Set(requiredScopes);
   if (!required.size || [...required].some((scope) => !ALLOWED_CONSENT_SCOPES.has(scope))) return false;
 
-  const registryPath = String(config.INVESTOR_CONSENT_REGISTRY_PATH || '').trim();
-  const secret = String(config.INVESTOR_CONSENT_REGISTRY_HMAC_KEY || '');
+  const registryPath = String(config.VM_PARTICIPANT_CONSENT_REGISTRY_PATH || '').trim();
+  const secret = String(config.VM_PARTICIPANT_CONSENT_HMAC_KEY || '');
   if (!registryPath || secret.length < 32) return false;
 
   try {
