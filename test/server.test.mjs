@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRateLimiter, createServer } from '../server.mjs';
 
 const config = {
@@ -93,6 +97,89 @@ test('reports readiness and fails closed for unverified identities', async (t) =
   assert.equal(unavailable.status, 503);
   assert.equal((await unavailable.json()).error.code, 'identity_not_ready');
   assert.equal(called, 0);
+});
+
+test('K/D/M identities remain blocked even when the deployment allowlist marks them verified without individual written consent', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); }, {
+    INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann,demian_muller,marcela_thais',
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, { enableMediaProvider: true, mediaProvider: { approved: true, generate: async () => { called++; return {}; } } });
+  t.after(app.close);
+  const { response, cookie } = await app.login();
+  const session = await response.json();
+  for (const identityRef of ['karen_neumann', 'demian_muller', 'marcela_thais']) {
+    const readiness = session.identities.find((item) => item.identityRef === identityRef);
+    assert.notEqual(readiness.readiness, 'operational');
+    const query = await fetch(`${app.origin}/api/query`, {
+      method: 'POST',
+      headers: { cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ identityRef, question: 'Synthetic test question?' }),
+    });
+    assert.equal(query.status, 503);
+    assert.equal((await query.json()).error.code, 'identity_not_ready');
+  }
+  assert.equal(called, 0);
+});
+
+test('participant consent scopes are enforced before media-provider invocation', async (t) => {
+  const secret = 'synthetic-test-secret-with-more-than-32-bytes';
+  const entries = [{
+    participant_ref: 'karen_neumann',
+    status: 'granted',
+    scopes: ['retrieval', 'ai_processing'],
+    consent_evidence_sha256: 'a'.repeat(64),
+    verified_by: 'synthetic-test-reviewer',
+    verified_at: '2020-01-01T00:00:00Z',
+    expires_at: null,
+  }];
+  function stable(value) {
+    if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`;
+    if (value && typeof value === 'object') return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${stable(value[key])}`).join(',')}}`;
+    return JSON.stringify(value);
+  }
+  const registryPayload = { version: 1, entries };
+  const signature = createHmac('sha256', secret).update(stable(registryPayload)).digest('hex');
+  const directory = mkdtempSync(path.join(os.tmpdir(), 'vm-consent-scope-'));
+  const registryPath = path.join(directory, 'registry.json');
+  writeFileSync(registryPath, JSON.stringify({ ...registryPayload, signature }), 'utf8');
+
+  let providerCalls = 0;
+  const app = await setup(
+    async () => Response.json(coreReply),
+    {
+      INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann',
+      INVESTOR_MEDIA_ENABLED: 'true',
+      VM_PARTICIPANT_CONSENT_REGISTRY_PATH: registryPath,
+      VM_PARTICIPANT_CONSENT_HMAC_KEY: secret,
+    },
+    {
+      enableMediaProvider: true,
+      mediaProvider: {
+        approved: true,
+        generate: async () => { providerCalls++; return {}; },
+      },
+    },
+  );
+  t.after(async () => {
+    await app.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+
+  const { response, cookie } = await app.login();
+  const session = await response.json();
+  assert.equal(session.identities.find((x) => x.identityRef === 'karen_neumann').readiness, 'operational');
+
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'karen_neumann', question: 'Synthetic fixture question?' }),
+  });
+  const result = await query.json();
+  assert.equal(query.status, 200);
+  assert.equal(result.media.status, 'unavailable');
+  assert.equal(result.media.reason, 'participant_consent_not_authorized');
+  assert.equal(providerCalls, 0);
 });
 
 test('Cristian remains a non-operational development target until explicitly verified', async (t) => {

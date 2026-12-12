@@ -25,3 +25,9 @@ Run `npm run smoke:e2e` for an explicit local end-to-end check. It reads `.env` 
 
 See [docs/CORE_INTEGRATION.md](docs/CORE_INTEGRATION.md) for the verified core contract, isolation boundary, deployment dependencies, and remaining avatar decisions.
 See [docs/AVATAR_MEDIA_CONTRACT.md](docs/AVATAR_MEDIA_CONTRACT.md) for the media adapter boundary. No provider is configured.
+
+## Individual written-consent boundary
+
+Karen, Demian and Marcela remain unavailable for production queries and media until each person's own written consent has been individually verified and recorded in the signed metadata register. Setting `INVESTOR_VERIFIED_IDENTITIES` alone cannot make these identities operational. The application rechecks consent scope before text queries and before media generation/access. The signed registry contains only a SHA-256 evidence reference and authorization metadata; the written consent itself stays outside Git and the application repository. With no configured or valid registry, these identities remain blocked. Synthetic-only fixtures remain a separate test path and must not contain or derive from participant data.
+
+Configure `VM_PARTICIPANT_CONSENT_REGISTRY_PATH` and `VM_PARTICIPANT_CONSENT_HMAC_KEY` only in the protected server environment after a consent has actually been received and verified. No consent records are supplied or implied by this repository.
