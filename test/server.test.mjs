@@ -1026,3 +1026,53 @@ test('async media chunks yielded after timeout abort are zeroized', async (t) =>
   assert.equal(status.status, 200);
   assert.equal((await status.json()).state, 'failed');
 });
+
+
+test('partial protected-media store insertion rolls back and scrubs both assets', async (t) => {
+  class OneEntryStore extends InMemoryProtectedMediaStore {
+    constructor() {
+      super({ maxEntries: 1 });
+      this.attemptedBuffers = [];
+    }
+
+    put(id, item, currentTime) {
+      this.attemptedBuffers.push(item.asset.data);
+      return super.put(id, item, currentTime);
+    }
+  }
+
+  const mediaStore = new OneEntryStore();
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'transactional-media-store-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    mediaStore,
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: Buffer.from('TRANSACTION TEST ONLY audio'), mimeType: 'audio/wav' },
+        video: { data: Buffer.from('TRANSACTION TEST ONLY video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic media store transaction' }),
+  });
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(result.media.status, 'unavailable');
+  assert.equal(result.media.reason, 'provider_failed');
+  assert.equal(mediaStore.size, 0);
+  assert.equal(mediaStore.attemptedBuffers.length, 2);
+  for (const buffer of mediaStore.attemptedBuffers) {
+    assert.deepEqual(buffer, Buffer.alloc(buffer.length));
+  }
+});
