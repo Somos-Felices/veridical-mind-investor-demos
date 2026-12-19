@@ -36,13 +36,30 @@ const FAILED_MEDIA_OUTCOMES = new Set([
   'audiovisual_sync_out_of_tolerance',
 ]);
 
+function mediaJobStateForOutcome(outcome) {
+  if (outcome === 'playback_completed') return 'completed';
+  if (outcome === 'playback_interrupted') return 'cancelled';
+  if (FAILED_MEDIA_OUTCOMES.has(outcome)) return 'failed';
+  return null;
+}
+
 function recordMediaJobOutcome(entry, outcome) {
-  if (!entry || TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) return false;
-  if (outcome === 'playback_completed') entry.job.state = 'completed';
-  else if (outcome === 'playback_interrupted') {
-    entry.job.state = 'cancelled';
+  if (!entry) return false;
+  const targetState = mediaJobStateForOutcome(outcome);
+  if (TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+    // Identical terminal reports are idempotent; contradictory late reports
+    // cannot replace the outcome already committed for this turn.
+    return targetState !== null && entry.job.state === targetState;
+  }
+  if (targetState === 'cancelled') {
+    entry.job.state = targetState;
     entry.job.cancellation.abort(new DOMException('Playback interrupted', 'AbortError'));
-  } else if (FAILED_MEDIA_OUTCOMES.has(outcome)) entry.job.state = 'failed';
+  } else if (targetState === 'failed') {
+    entry.job.state = targetState;
+    entry.job.cancellation.abort(new DOMException('Playback failed', 'AbortError'));
+  } else if (targetState === 'completed') {
+    entry.job.state = targetState;
+  }
   return true;
 }
 
