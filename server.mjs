@@ -238,7 +238,8 @@ async function discardMediaAsset(asset) {
   if (data && typeof data[Symbol.asyncIterator] === 'function') {
     try {
       const iterator = data[Symbol.asyncIterator]();
-      await iterator.return?.();
+      const result = await iterator.return?.();
+      zeroBinaryValue(result?.value);
     } catch {
       // Best-effort close for a provider stream that did not complete.
     }
@@ -285,7 +286,7 @@ async function normalizeMediaAsset(asset, kind, signal) {
           // a chunk after abort won the race, scrub that late chunk too.
           pending.then(
             (lateResult) => {
-              if (lateResult && !lateResult.done) zeroBinaryValue(lateResult.value);
+              if (lateResult) zeroBinaryValue(lateResult.value);
             },
             () => {},
           );
@@ -293,7 +294,11 @@ async function normalizeMediaAsset(asset, kind, signal) {
         } finally {
           if (abortHandler) signal.removeEventListener('abort', abortHandler);
         }
-        if (result.done) break;
+        if (result.done) {
+          // Async iterators may return a final buffer with done=true.
+          zeroBinaryValue(result.value);
+          break;
+        }
         const chunk = result.value;
         if (!(Buffer.isBuffer(chunk) || chunk instanceof Uint8Array)) {
           zeroBinaryValue(chunk);
@@ -312,10 +317,14 @@ async function normalizeMediaAsset(asset, kind, signal) {
       for (const chunk of chunks) chunk.fill(0);
     } catch (error) {
       for (const chunk of chunks) chunk.fill(0);
-      await Promise.resolve(iterator.return?.()).catch(() => {});
+      const closeResult = await Promise.resolve(iterator.return?.()).catch(() => null);
+      zeroBinaryValue(closeResult?.value);
       throw error;
     }
   } else {
+    // Unsupported typed-array/ArrayBuffer representations are rejected, but
+    // their provider-owned backing bytes are still scrubbed.
+    await discardMediaAsset(asset);
     data = null;
   }
   if (signal?.aborted) {

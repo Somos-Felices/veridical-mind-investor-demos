@@ -1076,3 +1076,87 @@ test('partial protected-media store insertion rolls back and scrubs both assets'
     assert.deepEqual(buffer, Buffer.alloc(buffer.length));
   }
 });
+
+
+test('async media iterator final return buffers are zeroized on normal completion', async (t) => {
+  const yieldedChunk = Buffer.from('ITERATOR TEST ONLY audio');
+  const finalReturnBuffer = Buffer.from('ITERATOR TEST ONLY final return payload');
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'iterator-final-return-zeroization-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      const audioStream = {
+        [Symbol.asyncIterator]() {
+          let index = 0;
+          return {
+            next() {
+              index += 1;
+              if (index === 1) return Promise.resolve({ done: false, value: yieldedChunk });
+              return Promise.resolve({ done: true, value: finalReturnBuffer });
+            },
+            return() {
+              return Promise.resolve({ done: true, value: undefined });
+            },
+          };
+        },
+      };
+      return {
+        audio: { data: audioStream, mimeType: 'audio/wav' },
+        video: { data: Buffer.from('ITERATOR TEST ONLY video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic final iterator buffer' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.status, 'ready');
+  assert.deepEqual(yieldedChunk, Buffer.alloc(yieldedChunk.length));
+  assert.deepEqual(finalReturnBuffer, Buffer.alloc(finalReturnBuffer.length));
+
+  const audio = await fetch(`${app.origin}${result.media.audioUrl}`, { headers: { cookie } });
+  assert.equal(audio.status, 200);
+  assert.equal(await audio.text(), 'ITERATOR TEST ONLY audio');
+});
+
+test('unsupported typed-array media input is zeroized before rejection', async (t) => {
+  const unsupportedAudio = new Uint16Array([0x1234, 0x5678, 0x9abc]);
+  const providerVideo = Buffer.from('UNSUPPORTED TEST ONLY video');
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'unsupported-typed-array-zeroization-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: unsupportedAudio, mimeType: 'audio/wav' },
+        video: { data: providerVideo, mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic unsupported typed-array input' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_failed');
+  assert.deepEqual([...unsupportedAudio], [0, 0, 0]);
+  assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
+});
