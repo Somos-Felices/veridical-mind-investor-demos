@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createRateLimiter, createServer } from '../server.mjs';
+import { InMemoryProtectedMediaStore, createRateLimiter, createServer } from '../server.mjs';
 
 const config = {
   NODE_ENV: 'test', INVESTOR_DEMO_ACCESS_CODE: 'local-test-code',
