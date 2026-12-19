@@ -802,7 +802,17 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               turn.mediaStatus = 'ready';
               job.state = 'ready';
             } catch (error) {
-              if (requestAbort.signal.aborted) return;
+              if (requestAbort.signal.aborted) {
+                // A disconnected browser is also a job cancellation. Mark the
+                // record terminal so polling cannot report a stale "running"
+                // state until the periodic TTL sweep eventually removes it.
+                recordMediaJobOutcome({ job }, 'playback_interrupted');
+                turn.providerStatus = 'failed';
+                turn.mediaStatus = 'interrupted';
+                turn.failureCategory = 'request_aborted';
+                mediaStore.deleteTurn(sessionId, result.turnId);
+                return;
+              }
               if (job.cancellation.signal.aborted) {
                 turn.providerStatus = 'failed'; turn.failureCategory = 'playback_interrupted';
                 await reportCoreMediaMetrics(turn);

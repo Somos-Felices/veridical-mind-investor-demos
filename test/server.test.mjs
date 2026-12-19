@@ -1160,3 +1160,52 @@ test('unsupported typed-array media input is zeroized before rejection', async (
   assert.deepEqual([...unsupportedAudio], [0, 0, 0]);
   assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
 });
+
+
+test('client disconnect marks an active media job terminally cancelled', async (t) => {
+  let startedResolve;
+  let abortedResolve;
+  let turnId;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const providerAborted = new Promise((resolve) => { abortedResolve = resolve; });
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'request-disconnect-media-job-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input, { signal }) {
+      turnId = input.turnId;
+      startedResolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          abortedResolve();
+          reject(Object.assign(new Error('request aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const controller = new AbortController();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic browser disconnect' }),
+    signal: controller.signal,
+  });
+  await started;
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await providerAborted;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const status = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).state, 'cancelled');
+
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.activeMediaJobs, 1); // Terminal jobs remain pollable until bounded pruning.
+});
