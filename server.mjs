@@ -337,6 +337,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     ? options.mediaProvider : null;
   const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
   const mediaProviderTimeoutMs = positiveInteger(config.INVESTOR_MEDIA_TIMEOUT_MS, 15_000, 500, 60_000);
+  const cleanupIntervalMs = positiveInteger(options.cleanupIntervalMs, 5_000, 10, 60_000);
   const maxMediaEntries = positiveInteger(config.INVESTOR_MEDIA_MAX_ENTRIES, 256, 1, 4096);
   const mediaStore = options.mediaStore || new InMemoryProtectedMediaStore({ maxEntries: maxMediaEntries * 2 });
   if (typeof mediaStore.put !== 'function' || typeof mediaStore.get !== 'function'
@@ -374,7 +375,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       });
     } catch { /* playback is independent of best-effort telemetry */ }
   }
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const requestId = randomUUID();
     res.setHeader('x-request-id', requestId);
     try {
@@ -779,6 +780,46 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       return json(res, error.status, { error: { code: error.code, message: error.message } });
     }
   });
+
+  // Expiry must not depend on a later request arriving to trigger cleanup.
+  const cleanupTimer = setInterval(() => {
+    const currentTime = now();
+    try {
+      mediaStore.prune(currentTime);
+    } catch {
+      // The store remains fail-closed on reads; the next sweep retries cleanup.
+    }
+
+    for (const [sessionId, expiresAt] of sessions) {
+      if (expiresAt > currentTime) continue;
+      sessions.delete(sessionId);
+      try {
+        mediaStore.deleteSession(sessionId);
+      } catch {
+        // Continue cancelling jobs even if a custom store reports a deletion error.
+      }
+      for (const [turnId, entry] of activeMediaJobs) {
+        if (entry.sessionId !== sessionId) continue;
+        if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+          entry.job.state = 'cancelled';
+          entry.job.cancellation.abort(new DOMException('Session expired', 'AbortError'));
+        }
+        activeMediaJobs.delete(turnId);
+      }
+    }
+
+    for (const [turnId, entry] of activeMediaJobs) {
+      if (entry.createdAt + mediaTtlMs > currentTime) continue;
+      if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+        entry.job.state = 'cancelled';
+        entry.job.cancellation.abort(new DOMException('Media job expired', 'AbortError'));
+      }
+      activeMediaJobs.delete(turnId);
+    }
+  }, cleanupIntervalMs);
+  cleanupTimer.unref?.();
+  server.on('close', () => clearInterval(cleanupTimer));
+  return server;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
