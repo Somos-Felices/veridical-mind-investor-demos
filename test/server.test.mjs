@@ -711,3 +711,56 @@ test('terminal media job events cannot overwrite completion', async (t) => {
   assert.equal(status.status, 200);
   assert.equal((await status.json()).state, 'completed');
 });
+
+
+test('late buffered provider output is discarded after media job cancellation', async (t) => {
+  let startedResolve;
+  let providerResolve;
+  let turnId;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const providerOutput = new Promise((resolve) => { providerResolve = resolve; });
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'cancel-buffer-race-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input) {
+      turnId = input.turnId;
+      startedResolve();
+      // Intentionally ignore AbortSignal to emulate a badly behaved provider.
+      return providerOutput;
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic cancellation race' }),
+  });
+  await started;
+
+  const cancelled = await fetch(`${app.origin}/api/media/jobs/${turnId}/cancel`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+  });
+  assert.equal(cancelled.status, 200);
+  assert.equal((await cancelled.json()).state, 'cancelled');
+
+  providerResolve({
+    audio: { data: Buffer.from('MUST NOT BE STORED audio'), mimeType: 'audio/wav' },
+    video: { data: Buffer.from('MUST NOT BE STORED video'), mimeType: 'video/mp4' },
+  });
+  const response = await pending;
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_cancelled');
+  assert.equal(result.media.audioUrl, undefined);
+
+  const status = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).state, 'cancelled');
+});
