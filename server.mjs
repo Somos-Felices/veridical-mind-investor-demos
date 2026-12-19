@@ -764,8 +764,22 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               const audioId = randomBytes(24).toString('base64url');
               const videoId = randomBytes(24).toString('base64url');
               const expiresAt = now() + mediaTtlMs;
-              mediaStore.put(audioId, { sessionId, identityRef: body.identityRef, expiresAt, asset: audio, turn }, now());
-              mediaStore.put(videoId, { sessionId, identityRef: body.identityRef, expiresAt, asset: video, turn }, now());
+              try {
+                mediaStore.put(audioId, { sessionId, identityRef: body.identityRef, expiresAt, asset: audio, turn }, now());
+                mediaStore.put(videoId, { sessionId, identityRef: body.identityRef, expiresAt, asset: video, turn }, now());
+              } catch (error) {
+                // Publishing the audio/video pair is transactional: if either
+                // insert fails, remove any first-half insert and scrub both
+                // normalized buffers before returning unavailable media.
+                try {
+                  mediaStore.deleteTurn(sessionId, result.turnId);
+                } catch {
+                  // The byte buffers are scrubbed below even if store cleanup fails.
+                }
+                audio.data.fill(0);
+                video.data.fill(0);
+                throw error;
+              }
               const offset = boundedMetric(generated.audioFirstIntelligibleOffsetMs, 60_000);
               result.media = {
                 status: 'ready',
