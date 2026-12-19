@@ -225,6 +225,8 @@ async function normalizeMediaAsset(asset, kind, signal) {
   let data;
   if (Buffer.isBuffer(asset.data) || asset.data instanceof Uint8Array) {
     data = Buffer.from(asset.data);
+    // The provider-owned input is no longer needed after the protected copy.
+    asset.data.fill(0);
   } else if (asset.data && typeof asset.data[Symbol.asyncIterator] === 'function') {
     const chunks = []; let size = 0;
     const iterator = asset.data[Symbol.asyncIterator]();
@@ -245,9 +247,14 @@ async function normalizeMediaAsset(asset, kind, signal) {
         if (result.done) break;
         const chunk = result.value;
         if (!(Buffer.isBuffer(chunk) || chunk instanceof Uint8Array)) throw new Error('media stream chunk is invalid');
-        size += chunk.byteLength;
-        if (size > MAX_MEDIA_ASSET_BYTES) throw new Error('media asset size is invalid');
-        chunks.push(Buffer.from(chunk));
+        const copy = Buffer.from(chunk);
+        if (typeof chunk.fill === 'function') chunk.fill(0);
+        size += copy.byteLength;
+        if (size > MAX_MEDIA_ASSET_BYTES) {
+          copy.fill(0);
+          throw new Error('media asset size is invalid');
+        }
+        chunks.push(copy);
       }
       data = Buffer.concat(chunks, size);
       for (const chunk of chunks) chunk.fill(0);
@@ -260,9 +267,13 @@ async function normalizeMediaAsset(asset, kind, signal) {
     data = null;
   }
   if (!data || data.length === 0 || data.length > MAX_MEDIA_ASSET_BYTES) {
+    if (data && typeof data.fill === 'function') data.fill(0);
     throw new Error('media asset size is invalid');
   }
-  return { data: Buffer.from(data), mimeType: asset.mimeType };
+  const protectedCopy = Buffer.from(data);
+  // Zero the intermediate aggregation buffer; the store owns only this copy.
+  data.fill(0);
+  return { data: protectedCopy, mimeType: asset.mimeType };
 }
 
 export class InMemoryProtectedMediaStore {
