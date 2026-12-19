@@ -868,3 +868,88 @@ test('scheduled expiry sweep scrubs protected media and revokes expired sessions
   assert.equal(health.activeMediaJobs, 0);
   assert.equal((await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } })).status, 401);
 });
+
+
+test('late provider output after timeout is zeroized before it can be retained', async (t) => {
+  let startedResolve;
+  let providerResolve;
+  let turnId;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const providerOutput = new Promise((resolve) => { providerResolve = resolve; });
+  const providerAudio = Buffer.from('LATE TEST ONLY audio');
+  const providerVideo = Buffer.from('LATE TEST ONLY video');
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'late-timeout-output-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+    INVESTOR_MEDIA_TIMEOUT_MS: '500',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input) {
+      turnId = input.turnId;
+      startedResolve();
+      // Deliberately ignore AbortSignal and return after the server timeout.
+      return providerOutput;
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic late-timeout output' }),
+  });
+  await started;
+  const response = await pending;
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_timeout');
+
+  providerResolve({
+    audio: { data: providerAudio, mimeType: 'audio/wav' },
+    video: { data: providerVideo, mimeType: 'video/mp4' },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.deepEqual(providerAudio, Buffer.alloc(providerAudio.length));
+  assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
+  assert.equal(result.media.audioUrl, undefined);
+
+  const status = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).state, 'failed');
+});
+
+test('partial media normalization failure zeroizes already normalized assets', async (t) => {
+  const providerAudio = Buffer.from('PARTIAL TEST ONLY audio');
+  const providerVideo = Buffer.from('PARTIAL TEST ONLY invalid video');
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'partial-normalization-failure-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: providerAudio, mimeType: 'audio/wav' },
+        video: { data: providerVideo, mimeType: 'application/octet-stream' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic partial normalization failure' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_failed');
+  assert.deepEqual(providerAudio, Buffer.alloc(providerAudio.length));
+  assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
+});

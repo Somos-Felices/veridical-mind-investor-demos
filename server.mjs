@@ -215,12 +215,34 @@ function publicResult(data) {
   };
 }
 
+async function discardMediaAsset(asset) {
+  const data = asset?.data;
+  if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
+    data.fill(0);
+    return;
+  }
+  if (data && typeof data[Symbol.asyncIterator] === 'function') {
+    try {
+      const iterator = data[Symbol.asyncIterator]();
+      await iterator.return?.();
+    } catch {
+      // Best-effort close for a provider stream that did not complete.
+    }
+  }
+}
+
 async function normalizeMediaAsset(asset, kind, signal) {
   if (!asset || !MEDIA_MIME_TYPES.has(asset.mimeType)) {
+    await discardMediaAsset(asset);
     throw new Error('media asset type is not allowed');
   }
   if ((kind === 'audio') !== asset.mimeType.startsWith('audio/')) {
+    await discardMediaAsset(asset);
     throw new Error('media asset kind does not match its type');
+  }
+  if (signal?.aborted) {
+    await discardMediaAsset(asset);
+    throw signal.reason || new DOMException('Media generation cancelled', 'AbortError');
   }
   let data;
   if (Buffer.isBuffer(asset.data) || asset.data instanceof Uint8Array) {
@@ -260,11 +282,16 @@ async function normalizeMediaAsset(asset, kind, signal) {
       for (const chunk of chunks) chunk.fill(0);
     } catch (error) {
       for (const chunk of chunks) chunk.fill(0);
-      Promise.resolve(iterator.return?.()).catch(() => {});
+      await Promise.resolve(iterator.return?.()).catch(() => {});
       throw error;
     }
   } else {
     data = null;
+  }
+  if (signal?.aborted) {
+    if (data && typeof data.fill === 'function') data.fill(0);
+    await discardMediaAsset(asset);
+    throw signal.reason || new DOMException('Media generation cancelled', 'AbortError');
   }
   if (!data || data.length === 0 || data.length > MAX_MEDIA_ASSET_BYTES) {
     if (data && typeof data.fill === 'function') data.fill(0);
@@ -655,11 +682,33 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                     category: result.category,
                     turnId: result.turnId,
                   }, { signal: providerSignal });
-                  return {
-                    ...output,
-                    audio: await normalizeMediaAsset(output?.audio, 'audio', providerSignal),
-                    video: await normalizeMediaAsset(output?.video, 'video', providerSignal),
-                  };
+
+                  // The timeout/cancellation race may already have returned to
+                  // the caller while a provider that ignores AbortSignal is still
+                  // running. Dispose of any late result before normalizing it.
+                  if (providerSignal.aborted) {
+                    await Promise.all([
+                      discardMediaAsset(output?.audio),
+                      discardMediaAsset(output?.video),
+                    ]);
+                    throw providerSignal.reason || new DOMException('Media generation cancelled', 'AbortError');
+                  }
+
+                  let audio;
+                  let video;
+                  try {
+                    audio = await normalizeMediaAsset(output?.audio, 'audio', providerSignal);
+                    video = await normalizeMediaAsset(output?.video, 'video', providerSignal);
+                    return { ...output, audio, video };
+                  } catch (error) {
+                    audio?.data?.fill(0);
+                    video?.data?.fill(0);
+                    await Promise.all([
+                      discardMediaAsset(output?.audio),
+                      discardMediaAsset(output?.video),
+                    ]);
+                    throw error;
+                  }
                 }),
                 timeoutPromise,
                 requestAborted,
@@ -670,6 +719,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               // returns buffered media despite its AbortSignal being set.
               if (
                 requestAbort.signal.aborted
+                || controller.signal.aborted
                 || job.cancellation.signal.aborted
                 || job.state !== 'running'
               ) {
