@@ -810,7 +810,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                 turn.providerStatus = 'failed';
                 turn.mediaStatus = 'interrupted';
                 turn.failureCategory = 'request_aborted';
-                mediaStore.deleteTurn(sessionId, request.turnId);
+                mediaStore.deleteTurn(sessionId, result.turnId);
                 return;
               }
               if (job.cancellation.signal.aborted) {
