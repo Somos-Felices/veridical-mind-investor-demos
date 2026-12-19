@@ -30,6 +30,39 @@ const MEDIA_ACK_STAGES = new Set([
   'audiovisual_sync_out_of_tolerance',
 ]);
 
+const TERMINAL_MEDIA_JOB_STATES = new Set(['completed', 'failed', 'cancelled']);
+const FAILED_MEDIA_OUTCOMES = new Set([
+  'audio_playback_failed', 'video_playback_failed', 'network_interrupted',
+  'audiovisual_sync_out_of_tolerance',
+]);
+
+function mediaJobStateForOutcome(outcome) {
+  if (outcome === 'playback_completed') return 'completed';
+  if (outcome === 'playback_interrupted') return 'cancelled';
+  if (FAILED_MEDIA_OUTCOMES.has(outcome)) return 'failed';
+  return null;
+}
+
+function recordMediaJobOutcome(entry, outcome) {
+  if (!entry) return false;
+  const targetState = mediaJobStateForOutcome(outcome);
+  if (TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+    // Identical terminal reports are idempotent; contradictory late reports
+    // cannot replace the outcome already committed for this turn.
+    return targetState !== null && entry.job.state === targetState;
+  }
+  if (targetState === 'cancelled') {
+    entry.job.state = targetState;
+    entry.job.cancellation.abort(new DOMException('Playback interrupted', 'AbortError'));
+  } else if (targetState === 'failed') {
+    entry.job.state = targetState;
+    entry.job.cancellation.abort(new DOMException('Playback failed', 'AbortError'));
+  } else if (targetState === 'completed') {
+    entry.job.state = targetState;
+  }
+  return true;
+}
+
 export class HttpError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
 }
@@ -402,7 +435,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             ], now())) {
           throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media events.');
         }
-        entry.job.state = body.outcome === 'playback_completed' ? 'completed' : body.outcome === 'playback_interrupted' ? 'cancelled' : body.outcome.includes('failed') || body.outcome === 'network_interrupted' || body.outcome === 'audiovisual_sync_out_of_tolerance' ? 'failed' : entry.job.state;
+        recordMediaJobOutcome(entry, body.outcome);
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/api/media/') && !url.pathname.startsWith('/api/media/jobs/')) {
@@ -463,24 +496,28 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         }
         turn.eventStage = body.stage;
         const active = activeMediaJobs.get(body.turnId);
-        if (active?.sessionId === sessionId) {
-          active.job.state = body.stage === 'playback_completed' ? 'completed'
-            : body.stage === 'playback_interrupted' ? 'cancelled'
-              : body.stage.endsWith('_failed') || body.stage === 'network_interrupted' || body.stage === 'audiovisual_sync_out_of_tolerance' ? 'failed'
-                : active.job.state;
-        }
+        const acceptedJobEvent = active?.sessionId === sessionId
+          ? recordMediaJobOutcome(active, body.stage)
+          : false;
         if (body.stage === 'video_first_frame_presented' || body.stage === 'video_frame_presented') {
           const sequence = Number.isInteger(body.sequence) && body.sequence >= 0 ? body.sequence : null;
           if (sequence !== null) turn.videoSequence = Math.max(turn.videoSequence, sequence);
         }
-        if (body.stage === 'playback_interrupted' || body.stage === 'playback_completed' || body.stage.endsWith('_failed') || body.stage === 'network_interrupted' || body.stage === 'audiovisual_sync_out_of_tolerance') {
+        if (acceptedJobEvent && (
+          body.stage === 'playback_interrupted' || body.stage === 'playback_completed'
+          || body.stage.endsWith('_failed') || body.stage === 'network_interrupted'
+          || body.stage === 'audiovisual_sync_out_of_tolerance'
+        )) {
           turn.failureCategory = body.stage === 'playback_completed' ? 'playback_completed' : body.stage;
         }
         turn.syncErrorMs = boundedMetric(body.syncErrorMs, 60_000) ?? turn.syncErrorMs;
         turn.droppedFrames = Math.max(turn.droppedFrames, Number.isInteger(body.droppedFrames) && body.droppedFrames >= 0 ? Math.min(body.droppedFrames, 1_000_000) : 0);
         turn.audioUnderruns = Math.max(turn.audioUnderruns, Number.isInteger(body.audioUnderruns) && body.audioUnderruns >= 0 ? Math.min(body.audioUnderruns, 1_000_000) : 0);
         await reportCoreMediaMetrics(turn);
-        if (['playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'].includes(body.stage)) {
+        if (acceptedJobEvent && [
+          'playback_interrupted', 'playback_completed', 'audio_playback_failed',
+          'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance',
+        ].includes(body.stage)) {
           mediaStore.deleteTurn(sessionId, body.turnId);
         }
         res.writeHead(204, { 'cache-control': 'no-store' });
@@ -500,19 +537,6 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             ], now())) {
           throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media job access.');
         }
-        return json(res, 200, { turnId: match[1], state: entry.job.state });
-      }
-      if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/')
-          && url.pathname.endsWith('/event')) {
-        if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
-        if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/event$/.exec(url.pathname);
-        const body = await bodyJson(req);
-        if (!match || body?.turnId !== match[1] || !['audio_first_intelligible_presented', 'video_first_frame_presented', 'playback_interrupted', 'playback_completed', 'audio_playback_failed', 'video_playback_failed', 'network_interrupted', 'audiovisual_sync_out_of_tolerance'].includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
-        const entry = activeMediaJobs.get(match[1]);
-        if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
-        entry.job.state = body.outcome === 'playback_completed' ? 'completed' : body.outcome === 'playback_interrupted' ? 'cancelled' : body.outcome.includes('failed') || body.outcome === 'network_interrupted' || body.outcome === 'audiovisual_sync_out_of_tolerance' ? 'failed' : entry.job.state;
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'POST' && url.pathname === '/api/query') {
@@ -630,6 +654,17 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               ]);
               const audio = generated.audio;
               const video = generated.video;
+              // A session logout or job cancellation may race a provider that
+              // returns buffered media despite its AbortSignal being set.
+              if (
+                requestAbort.signal.aborted
+                || job.cancellation.signal.aborted
+                || job.state !== 'running'
+              ) {
+                audio.data.fill(0);
+                video.data.fill(0);
+                throw new DOMException('Media generation cancelled', 'AbortError');
+              }
               mediaStore.prune(now());
               if (mediaStore.size + 2 > maxMediaEntries) {
                 throw new Error('protected media capacity is full');
@@ -659,7 +694,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                 result.media = { status: 'unavailable', reason: 'provider_cancelled' };
                 return json(res, 200, result);
               }
-              job.state = error?.name === 'TimeoutError' ? 'failed' : 'failed';
+              if (!TERMINAL_MEDIA_JOB_STATES.has(job.state)) job.state = 'failed';
               turn.providerStatus = 'failed';
               turn.mediaStatus = 'failed';
               turn.failureCategory = error?.name === 'TimeoutError' ? 'provider_timeout' : 'provider_failure';
