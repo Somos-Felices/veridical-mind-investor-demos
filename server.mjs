@@ -215,10 +215,24 @@ function publicResult(data) {
   };
 }
 
+function zeroBinaryValue(value) {
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    value.fill(0);
+    return;
+  }
+  if (ArrayBuffer.isView(value)) {
+    new Uint8Array(value.buffer, value.byteOffset, value.byteLength).fill(0);
+    return;
+  }
+  if (value instanceof ArrayBuffer) {
+    new Uint8Array(value).fill(0);
+  }
+}
+
 async function discardMediaAsset(asset) {
   const data = asset?.data;
-  if (Buffer.isBuffer(data) || data instanceof Uint8Array) {
-    data.fill(0);
+  if (Buffer.isBuffer(data) || data instanceof Uint8Array || ArrayBuffer.isView(data) || data instanceof ArrayBuffer) {
+    zeroBinaryValue(data);
     return;
   }
   if (data && typeof data[Symbol.asyncIterator] === 'function') {
@@ -264,11 +278,27 @@ async function normalizeMediaAsset(asset, kind, signal) {
           }
         }) : new Promise(() => {});
         let result;
-        try { result = await Promise.race([pending, aborted]); }
-        finally { if (abortHandler) signal.removeEventListener('abort', abortHandler); }
+        try {
+          result = await Promise.race([pending, aborted]);
+        } catch (error) {
+          // Promise.race does not cancel iterator.next(). If a provider yields
+          // a chunk after abort won the race, scrub that late chunk too.
+          pending.then(
+            (lateResult) => {
+              if (lateResult && !lateResult.done) zeroBinaryValue(lateResult.value);
+            },
+            () => {},
+          );
+          throw error;
+        } finally {
+          if (abortHandler) signal.removeEventListener('abort', abortHandler);
+        }
         if (result.done) break;
         const chunk = result.value;
-        if (!(Buffer.isBuffer(chunk) || chunk instanceof Uint8Array)) throw new Error('media stream chunk is invalid');
+        if (!(Buffer.isBuffer(chunk) || chunk instanceof Uint8Array)) {
+          zeroBinaryValue(chunk);
+          throw new Error('media stream chunk is invalid');
+        }
         const copy = Buffer.from(chunk);
         if (typeof chunk.fill === 'function') chunk.fill(0);
         size += copy.byteLength;

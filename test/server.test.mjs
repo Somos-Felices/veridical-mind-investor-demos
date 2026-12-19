@@ -953,3 +953,76 @@ test('partial media normalization failure zeroizes already normalized assets', a
   assert.deepEqual(providerAudio, Buffer.alloc(providerAudio.length));
   assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
 });
+
+
+test('async media chunks yielded after timeout abort are zeroized', async (t) => {
+  let startedResolve;
+  let turnId;
+  const started = new Promise((resolve) => { startedResolve = resolve; });
+  const firstChunk = Buffer.from('STREAM TEST ONLY prefix');
+  const lateChunk = Buffer.from('STREAM TEST ONLY late sensitive chunk');
+  let providerSignal;
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'late-stream-chunk-zeroization-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+    INVESTOR_MEDIA_TIMEOUT_MS: '500',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate(input, { signal }) {
+      turnId = input.turnId;
+      providerSignal = signal;
+      const audioStream = {
+        [Symbol.asyncIterator]() {
+          let index = 0;
+          return {
+            next() {
+              index += 1;
+              if (index === 1) return Promise.resolve({ done: false, value: firstChunk });
+              if (index === 2) {
+                return new Promise((resolve) => {
+                  signal.addEventListener('abort', () => {
+                    setTimeout(() => resolve({ done: false, value: lateChunk }), 20);
+                  }, { once: true });
+                });
+              }
+              return Promise.resolve({ done: true, value: undefined });
+            },
+            return() {
+              return Promise.resolve({ done: true, value: undefined });
+            },
+          };
+        },
+      };
+      startedResolve();
+      return {
+        audio: { data: audioStream, mimeType: 'audio/wav' },
+        video: { data: Buffer.from('STREAM TEST ONLY video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic delayed stream chunk' }),
+  });
+  await started;
+  const response = await pending;
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.reason, 'provider_timeout');
+  assert.equal(providerSignal.aborted, true);
+
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(firstChunk, Buffer.alloc(firstChunk.length));
+  assert.deepEqual(lateChunk, Buffer.alloc(lateChunk.length));
+  assert.equal(result.media.audioUrl, undefined);
+
+  const status = await fetch(`${app.origin}/api/media/jobs/${turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).state, 'failed');
+});
