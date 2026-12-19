@@ -764,3 +764,55 @@ test('late buffered provider output is discarded after media job cancellation', 
   assert.equal(status.status, 200);
   assert.equal((await status.json()).state, 'cancelled');
 });
+
+
+test('provider-owned media buffers are scrubbed after protected copies are made', async (t) => {
+  const providerAudio = Buffer.from('TEST ONLY audio bytes');
+  const providerVideo = Buffer.from('TEST ONLY video bytes');
+  const app = await setup(async (url) => {
+    if (url.endsWith('/avatar/presentation')) return new Response('', { status: 204 });
+    return Response.json({ ...coreReply, trace: { run_id: 'media-zeroization-test' } });
+  }, {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: providerAudio, mimeType: 'audio/wav' },
+        video: { data: providerVideo, mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic zeroization test' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.status, 'ready');
+
+  assert.deepEqual(providerAudio, Buffer.alloc(providerAudio.length));
+  assert.deepEqual(providerVideo, Buffer.alloc(providerVideo.length));
+
+  const storedAudio = await fetch(`${app.origin}${result.media.audioUrl}`, { headers: { cookie } });
+  assert.equal(storedAudio.status, 200);
+  assert.equal(await storedAudio.text(), 'TEST ONLY audio bytes');
+
+  const completed = await fetch(`${app.origin}/api/media/ack`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      mediaUrl: result.media.audioUrl,
+      turnId: result.turnId,
+      identityRef: 'cristian',
+      stage: 'playback_completed',
+      atMs: 100,
+    }),
+  });
+  assert.equal(completed.status, 204);
+  assert.equal((await fetch(`${app.origin}${result.media.audioUrl}`, { headers: { cookie } })).status, 404);
+});
