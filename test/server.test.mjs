@@ -819,7 +819,8 @@ test('provider-owned media buffers are scrubbed after protected copies are made'
 
 
 test('scheduled expiry sweep scrubs protected media and revokes expired sessions', async (t) => {
-  let time = 1_000;
+  // Keep the injected test clock aligned with the signed-cookie verifier's real-time baseline.
+  let time = Date.now();
   const mediaStore = new InMemoryProtectedMediaStore({ maxEntries: 4 });
   const app = await setup(async (url) => {
     if (url.endsWith('/avatar/presentation')) return new Response('', { status: 204 });
