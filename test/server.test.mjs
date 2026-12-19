@@ -816,3 +816,54 @@ test('provider-owned media buffers are scrubbed after protected copies are made'
   assert.equal(completed.status, 204);
   assert.equal((await fetch(`${app.origin}${result.media.audioUrl}`, { headers: { cookie } })).status, 404);
 });
+
+
+test('scheduled expiry sweep scrubs protected media and revokes expired sessions', async (t) => {
+  let time = 1_000;
+  const mediaStore = new InMemoryProtectedMediaStore({ maxEntries: 4 });
+  const app = await setup(async (url) => {
+    if (url.endsWith('/avatar/presentation')) return new Response('', { status: 204 });
+    return Response.json({ ...coreReply, trace: { run_id: 'expiry-sweeper-test' } });
+  }, {
+    INVESTOR_MEDIA_ENABLED: 'true',
+    INVESTOR_MEDIA_TTL_MS: '10000',
+  }, {
+    now: () => time,
+    cleanupIntervalMs: 10,
+    mediaStore,
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: Buffer.from('TEST ONLY expiring audio'), mimeType: 'audio/wav' },
+        video: { data: Buffer.from('TEST ONLY expiring video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const response = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic expiry sweep test' }),
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.media.status, 'ready');
+  assert.equal(mediaStore.size, 2);
+
+  const protectedBuffers = [...mediaStore.entries.values()].map((item) => item.asset.data);
+  assert.ok(protectedBuffers.every((buffer) => buffer.length > 0));
+
+  // Advance beyond both the media TTL and the eight-hour session lifetime.
+  time += 9 * 60 * 60 * 1000;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  assert.equal(mediaStore.size, 0);
+  for (const buffer of protectedBuffers) {
+    assert.deepEqual(buffer, Buffer.alloc(buffer.length));
+  }
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.activeMediaJobs, 0);
+  assert.equal((await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } })).status, 401);
+});
