@@ -58,3 +58,43 @@ No approved Cristian or Karen manifests/source files are present in the local re
 ## Deployment gate
 
 The app alone is not deployment-ready until compatible core/app versions, approved corpus records, private bearer-key configuration, TLS and access control are verified. The current collection has 35 points and none match either configured investor corpus ID. Synthetic tests use only a temporary collection. OpenAI DNS resolves but this Windows process is denied outbound socket access (PermissionError errno 13); no real model response has been received.
+
+
+## External beta authentication and authorization — owner-approved scope (19 December 2026)
+
+**Status: not implemented; internal shared-code demo remains internal-only.** The founder has approved the requirements, not a particular identity vendor or persistence product. Do not deploy the external beta or expose the shared demo access code as a substitute.
+
+### Required architecture
+
+1. **Individual identities** — each external user has a unique account. No shared external credentials. Account provisioning and deprovisioning are auditable and owner-controlled.
+2. **Roles** — enforce server-side roles such as `platform_admin`, `reviewer` and `participant_viewer` (final role names and privileges are an owner decision). Apply least privilege; no client-supplied role, identity, corpus, voice or provider selector is trusted.
+3. **Admin authentication** — require MFA for every administrator, with step-up reauthentication for sensitive actions (participant revocation, role changes, corpus permissions, account recovery and emergency operations). Prefer phishing-resistant WebAuthn/passkeys where supported; any TOTP fallback needs protected secret storage, replay prevention and recovery codes.
+4. **Per-avatar authorization** — account-to-avatar grants are explicit server-side records with view/query/media permissions separated. A user permitted to query one avatar cannot switch the Core corpus or obtain another avatar's source/media by changing request JSON.
+5. **Sessions** — use a shared, durable server-side session store, opaque random session IDs in Secure/HttpOnly/SameSite cookies, short configurable idle and absolute expiry, rotation after authentication/step-up, logout/revocation and account-wide revocation. Restarting a process must not silently invalidate or resurrect sessions. Enforce CSRF protection for state-changing cookie-authenticated routes.
+6. **Rate limiting and abuse prevention** — durable/distributed limits for login, MFA challenge, recovery, account provisioning and query routes. Trust client IP only through a specifically configured proxy chain; do not trust arbitrary forwarded headers.
+7. **Audit** — record administrative/security events and authentication outcomes with correlation IDs and UTC timestamps. Do not log passwords, MFA codes/secrets, recovery codes, session cookies, API keys, full prompts/responses, source excerpts, personal conversation content or raw audio/video.
+8. **Deletion and revocation** — a revocation must take effect at the next authorization check; close relevant sessions and active jobs, invalidate scoped media, and make the change durable. Deletion requests must cover active stores, derived/cached records, processors if any, and a documented backup expiry/purge route.
+9. **Availability model** — the external-beta deployment must use shared persistence for accounts, grants, sessions, MFA state, revocation and rate limits. The current in-memory Maps are for one-process internal demos only and are not acceptable for multi-replica or externally exposed operation.
+
+### Provider/persistence selection gate
+
+No identity vendor, database, secret manager, region, or paid plan is selected by this document. Before implementing the external account backend, the owner must approve the provider/product, exact plan and cost, region, data terms, account ownership, backup/retention/deletion behaviour and monthly ceiling. No purchase or service activation is authorized.
+
+The preferred target architecture is a managed identity provider with native MFA/WebAuthn and a durable application authorization database, provided that the owner approves the specific vendor and data-processing terms. A home-built password/MFA/session system is not an acceptable shortcut. If an approved provider cannot satisfy per-avatar grants, enforce those grants in the application server and Core; never rely on frontend visibility alone.
+
+### Acceptance tests before external beta
+
+- Anonymous requests and internal shared-code cookies cannot access external-beta routes.
+- An individual account can authenticate; wrong credentials, disabled users and unverified identities fail closed.
+- MFA is mandatory for admins; missing/invalid/replayed challenges fail closed.
+- Role checks deny unauthorized administrative actions, including direct API calls.
+- Per-avatar grant tests prove positive access only for the permitted identity and negative access for every other corpus/voice/media path.
+- Session expiry, rotation, logout, single-session revocation and account-wide revocation are tested across process restart and (if deployed) multiple app replicas.
+- CSRF, session fixation, cookie flags, brute-force/rate-limit and recovery flows are tested.
+- Participant revocation disables the avatar and any active media job at the next authorization boundary.
+- Deletion requests are traced through active storage, derived records, processor copies (if any) and backup expiry.
+- CI, dependency/security scanning, threat-model review, operational alerts, backup/restore drill and owner Go/No-Go all pass.
+
+### Current internal demo boundary
+
+The existing shared access-code flow is retained for internal demonstrations only. It uses process-local session and rate-limit state; an app restart revokes sessions and a multi-instance deployment would need shared stores. Do not describe this as external-beta authentication or production-ready account management.
