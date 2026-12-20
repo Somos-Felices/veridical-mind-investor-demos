@@ -1342,6 +1342,13 @@ test('session lifetime is short, configurable within a bounded range, and reflec
   assert.equal(body.expiresAt, time + 300_000);
   assert.match(response.headers.get('set-cookie'), /Max-Age=300/);
 
+  const beforeExpiry = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Before session expiry?' }),
+  });
+  assert.equal(beforeExpiry.status, 200);
+
   time = body.expiresAt + 1;
   const expired = await fetch(`${app.origin}/api/query`, {
     method: 'POST',
