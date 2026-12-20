@@ -60,6 +60,7 @@ function recordMediaJobOutcome(entry, outcome) {
   } else if (targetState === 'completed') {
     entry.job.state = targetState;
   }
+  if (targetState !== null) entry.finishedAt = Date.now();
   return true;
 }
 
@@ -395,6 +396,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const now = options.now || (() => Date.now());
   const sessions = new Map();
   const activeMediaJobs = new Map();
+  // Terminal jobs remain briefly pollable for clients that need the final state,
+  // but they must not occupy the active-job capacity for the full media TTL.
+  const terminalJobRetentionMs = positiveInteger(
+    config.INVESTOR_MEDIA_TERMINAL_RETENTION_MS,
+    60_000,
+    1_000,
+    mediaTtlMs,
+  );
   // The production entry point has no provider adapter. Tests and a future
   // explicitly reviewed server adapter may opt in through trusted options.
   const mediaEnabled = config.INVESTOR_MEDIA_ENABLED === 'true'
@@ -446,7 +455,24 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     res.setHeader('x-request-id', requestId);
     try {
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey), coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider), mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: activeMediaJobs.size });
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        const currentTime = now();
+        let activeJobs = 0;
+        let terminalJobs = 0;
+        for (const entry of activeMediaJobs.values()) {
+          if (entry.createdAt + mediaTtlMs <= currentTime) continue;
+          if (TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) terminalJobs += 1;
+          else activeJobs += 1;
+        }
+        return json(res, 200, {
+          status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey),
+          coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider),
+          mediaStore: 'in_memory', mediaStoreDurable: false,
+          activeMediaJobs: activeJobs, terminalMediaJobs: terminalJobs,
+          mediaJobCapacity: 512, mediaJobRetentionMs: mediaTtlMs,
+          terminalJobRetentionMs,
+        });
+      }
       if (req.method === 'POST' && url.pathname === '/api/session') {
         if (!allowSessionAttempt(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Too many sign-in attempts. Please wait before trying again.');
@@ -679,12 +705,27 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               videoSequence: 0,
             };
             const job = { state: 'queued', cancellation: new AbortController() };
+            const jobNow = now();
             for (const [turnId, entry] of activeMediaJobs) {
-              if (entry.createdAt + mediaTtlMs <= now() || ['completed', 'failed', 'cancelled'].includes(entry.job.state) && activeMediaJobs.size >= 512) activeMediaJobs.delete(turnId);
+              const expired = entry.createdAt + mediaTtlMs <= jobNow;
+              const terminalExpired = TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)
+                && entry.finishedAt !== null
+                && entry.finishedAt !== undefined
+                && entry.finishedAt + terminalJobRetentionMs <= jobNow;
+              if (expired || terminalExpired) activeMediaJobs.delete(turnId);
             }
-            if (activeMediaJobs.size >= 512) throw new Error('media job capacity is full');
+            // A terminal job may be evicted early only when the registry is at
+            // capacity. Active jobs are never pruned to make room for new work.
+            if (activeMediaJobs.size >= 512) {
+              for (const [turnId, entry] of activeMediaJobs) {
+                if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) continue;
+                activeMediaJobs.delete(turnId);
+                if (activeMediaJobs.size < 512) break;
+              }
+            }
+            if ([...activeMediaJobs.values()].filter((entry) => !TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)).length >= 512) throw new Error('media job capacity is full');
             const createdAt = now();
-            activeMediaJobs.set(result.turnId, { sessionId, identityRef: body.identityRef, job, createdAt });
+            activeMediaJobs.set(result.turnId, { sessionId, identityRef: body.identityRef, job, createdAt, finishedAt: null });
             let timeout;
             const controller = new AbortController();
             requestAbort.signal.addEventListener('abort', () => controller.abort(), { once: true });
@@ -915,6 +956,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (entry.sessionId !== sessionId) continue;
         if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
           entry.job.state = 'cancelled';
+          entry.job.finishedAt = currentTime;
           entry.job.cancellation.abort(new DOMException('Session expired', 'AbortError'));
         }
         activeMediaJobs.delete(turnId);
@@ -925,6 +967,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       if (entry.createdAt + mediaTtlMs > currentTime) continue;
       if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
         entry.job.state = 'cancelled';
+        entry.job.finishedAt = currentTime;
         entry.job.cancellation.abort(new DOMException('Media job expired', 'AbortError'));
       }
       activeMediaJobs.delete(turnId);
