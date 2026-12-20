@@ -44,7 +44,7 @@ const readinessLabels = {
 const $ = (id) => document.getElementById(id);
 const access = $('access'); const experience = $('experience'); const messages = $('messages');
 let activeIdentity = 'cristian'; let loading = false; let toastTimer; let activeAvatarPlayer = null;
-let identityGeneration = 0; let activeQueryController = null;
+let identityGeneration = 0; let activeQueryController = null; let sessionExpiryTimer = null;
 const identityReadiness = { ...defaultReadiness };
 function toast(message) { const el = $('toast'); el.textContent = message; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200); }
 function escapeHtml(value) { const el = document.createElement('span'); el.textContent = String(value ?? ''); return el.innerHTML; }
@@ -154,16 +154,22 @@ function acknowledgePlayback(result, event, identityRef) {
     }).catch(() => {});
   }
 }
-function enterSession(identities) {
+function enterSession(identities, expiresAt) {
+  clearTimeout(sessionExpiryTimer);
   for (const identity of identities || []) {
     if (Object.hasOwn(identityReadiness, identity.identityRef)
         && Object.hasOwn(readinessLabels, identity.readiness)) {
       identityReadiness[identity.identityRef] = identity.readiness;
     }
   }
+  $('access-code').value = '';
+  const expiry = Number.isFinite(expiresAt) ? expiresAt : Date.now();
+  sessionExpiryTimer = setTimeout(() => {
+    void endSession('Your session expired. Enter the access code again.', null);
+  }, Math.max(0, expiry - Date.now()));
   access.hidden = true; experience.hidden = false; $('signout').hidden = false; renderDemo(activeIdentity);
 }
-$('access-form').addEventListener('submit', async (event) => { event.preventDefault(); $('access-error').textContent = ''; const button = event.submitter; button.disabled = true; button.textContent = 'Checking…'; try { const session = await post('/api/session', { accessCode: $('access-code').value }); enterSession(session.identities); } catch (e) { $('access-error').textContent = e.message; } finally { button.disabled = false; button.innerHTML = 'Enter preview <span aria-hidden="true">↗</span>'; } });
+$('access-form').addEventListener('submit', async (event) => { event.preventDefault(); $('access-error').textContent = ''; const button = event.submitter; button.disabled = true; button.textContent = 'Checking…'; try { const session = await post('/api/session', { accessCode: $('access-code').value }); enterSession(session.identities, session.expiresAt); } catch (e) { $('access-error').textContent = e.message; } finally { button.disabled = false; button.innerHTML = 'Enter preview <span aria-hidden="true">↗</span>'; } });
 document.querySelectorAll('.persona-tab').forEach((tab) => tab.addEventListener('click', () => renderDemo(tab.dataset.identity)));
 $('question').addEventListener('input', updateCount);
 $('question-form').addEventListener('submit', async (event) => {
@@ -183,13 +189,46 @@ $('question-form').addEventListener('submit', async (event) => {
   catch (e) {
     pending.remove();
     if (e.name !== 'AbortError' && requestGeneration === identityGeneration) addMessage('assistant', e.message);
-    if (e.status === 401) { experience.hidden = true; access.hidden = false; $('signout').hidden = true; $('access-error').textContent = 'Your session ended. Enter the access code again.'; }
+    if (e.status === 401) await endSession('Your session ended. Enter the access code again.', null);
   }
   finally {
     if (activeQueryController === queryController) activeQueryController = null;
-    loading = false; button.disabled = identityReadiness[activeIdentity] !== 'operational'; $('question').focus();
+    loading = false; button.disabled = identityReadiness[activeIdentity] !== 'operational'; if (!experience.hidden) $('question').focus();
   }
 });
-$('clear-chat').addEventListener('click', () => { void stopAvatarPlayback(); showWelcome(); });
-$('signout').addEventListener('click', async () => { await stopAvatarPlayback(); try { await fetch('/api/session/end', { method: 'POST', credentials: 'same-origin' }); } finally { experience.hidden = true; access.hidden = false; $('signout').hidden = true; $('access-code').value = ''; $('access-error').textContent = ''; toast('Session ended.'); } });
+async function endSession(errorMessage = '', toastMessage = 'Session ended.') {
+  clearTimeout(sessionExpiryTimer);
+  sessionExpiryTimer = null;
+  identityGeneration += 1;
+  activeQueryController?.abort();
+  activeQueryController = null;
+  loading = false;
+  await stopAvatarPlayback();
+  $('question').value = '';
+  updateCount();
+  showWelcome();
+  experience.hidden = true;
+  access.hidden = false;
+  $('signout').hidden = true;
+  $('access-code').value = '';
+  $('access-error').textContent = errorMessage;
+  try {
+    await fetch('/api/session/end', { method: 'POST', credentials: 'same-origin' });
+  } catch {
+    // Server expiry still invalidates the signed session; local transcript is cleared regardless.
+  }
+  if (toastMessage) toast(toastMessage);
+}
+
+$('clear-chat').addEventListener('click', async () => {
+  identityGeneration += 1;
+  activeQueryController?.abort();
+  activeQueryController = null;
+  loading = false;
+  await stopAvatarPlayback();
+  showWelcome();
+});
+$('signout').addEventListener('click', async () => {
+  await endSession('', 'Session ended.');
+});
 document.querySelectorAll('.persona-tab').forEach((tab) => tab.addEventListener('keydown', (event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); const tabs = [...document.querySelectorAll('.persona-tab')]; const index = tabs.indexOf(tab); const nextIndex = (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; tabs[nextIndex].focus(); tabs[nextIndex].click(); } }));
