@@ -1025,6 +1025,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   // Expiry must not depend on a later request arriving to trigger cleanup.
   const cleanupTimer = setInterval(() => {
     const currentTime = now();
+    emergencyShutdownActive();
     try {
       mediaStore.prune(currentTime);
     } catch {
