@@ -973,7 +973,11 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     }
 
     for (const [turnId, entry] of activeMediaJobs) {
-      if (entry.createdAt + mediaTtlMs > currentTime) continue;
+      const mediaExpired = entry.createdAt + mediaTtlMs <= currentTime;
+      const terminalExpired = TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)
+        && entry.job.finishedAt != null
+        && entry.job.finishedAt + terminalJobRetentionMs <= currentTime;
+      if (!mediaExpired && !terminalExpired) continue;
       if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
         entry.job.state = 'cancelled';
         entry.job.finishedAt = currentTime;
