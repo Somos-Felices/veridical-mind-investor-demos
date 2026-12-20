@@ -659,7 +659,7 @@ test('bounds active sessions and removes expired sessions before admitting a new
     },
   });
 
-  time += 8 * 60 * 60 * 1000 + 1;
+  time += 60 * 60 * 1000 + 1;
 
   const afterExpiry = await app.login();
   assert.equal(afterExpiry.response.status, 200);
@@ -856,8 +856,8 @@ test('scheduled expiry sweep scrubs protected media and revokes expired sessions
   const protectedBuffers = [...mediaStore.entries.values()].map((item) => item.asset.data);
   assert.ok(protectedBuffers.every((buffer) => buffer.length > 0));
 
-  // Advance beyond both the media TTL and the eight-hour session lifetime.
-  time += 9 * 60 * 60 * 1000;
+  // Advance beyond both the media TTL and the default one-hour session lifetime.
+  time += 2 * 60 * 60 * 1000;
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   assert.equal(mediaStore.size, 0);
@@ -1324,4 +1324,45 @@ test('failed media jobs are terminally retained only for the configured interval
   assert.equal(afterExpiry.terminalMediaJobs, 0);
   const expired = await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } });
   assert.equal(expired.status, 404);
+});
+
+
+test('session lifetime is short, configurable within a bounded range, and reflected in the cookie', async (t) => {
+  let time = 1_000;
+  const app = await setup(undefined, {
+    INVESTOR_SESSION_TTL_MS: '300000',
+  }, {
+    now: () => time,
+  });
+  t.after(app.close);
+
+  const { response, cookie } = await app.login();
+  const body = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(body.expiresAt, time + 300_000);
+  assert.match(response.headers.get('set-cookie'), /Max-Age=300/);
+
+  time = body.expiresAt + 1;
+  const expired = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'After session expiry?' }),
+  });
+  assert.equal(expired.status, 401);
+
+  const newSession = await app.login();
+  assert.equal(newSession.response.status, 200);
+  assert.equal((await newSession.response.json()).expiresAt, time + 300_000);
+});
+
+
+test('invalid session lifetime configuration falls back to the one-hour default', async (t) => {
+  const app = await setup(undefined, { INVESTOR_SESSION_TTL_MS: '28800000' });
+  t.after(app.close);
+
+  const { response } = await app.login();
+  const body = await response.json();
+  assert.equal(body.expiresAt - Date.now() <= 60 * 60 * 1000 + 2_000, true);
+  assert.equal(body.expiresAt - Date.now() >= 60 * 60 * 1000 - 2_000, true);
+  assert.match(response.headers.get('set-cookie'), /Max-Age=3600/);
 });
