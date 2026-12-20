@@ -1266,3 +1266,15 @@ test('terminal media jobs leave the active count and expire before the media TTL
   const status = await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } });
   assert.equal(status.status, 404);
 });
+
+
+test('default terminal job retention never exceeds the media TTL', async (t) => {
+  const app = await setup(undefined, {
+    INVESTOR_MEDIA_TTL_MS: '10000',
+  });
+  t.after(app.close);
+
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.mediaJobRetentionMs, 10_000);
+  assert.equal(health.terminalJobRetentionMs, 10_000);
+});
