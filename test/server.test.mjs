@@ -435,7 +435,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
+  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
