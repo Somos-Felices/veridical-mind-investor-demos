@@ -588,7 +588,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           const id = readSessionId(req, secret, sessions, now());
           if (id) {
             sessions.delete(id);
-            mediaStore.deleteSession(id);
+            try { mediaStore.deleteSession(id); } catch { /* Core trace deletion still proceeds */ }
             for (const [, entry] of activeMediaJobs) if (entry.sessionId === id) entry.job.cancellation.abort();
             for (const [turnId, entry] of activeMediaJobs) if (entry.sessionId === id) activeMediaJobs.delete(turnId);
             await notifyCoreSessionEnded(id);
