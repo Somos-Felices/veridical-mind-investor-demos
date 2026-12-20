@@ -43,7 +43,13 @@ test('proxies the selected Cristian identity through Core investor query, and fi
   assert.equal(captured.url, 'http://core.test/investor-demo/query');
   assert.equal(captured.headers.authorization, 'Bearer server-only-test-token');
   assert.equal(captured.headers['x-request-id'], res.headers.get('x-request-id'));
-  assert.equal(captured.body, JSON.stringify({ demo_id: 'cristian', query: 'Explain the FMT source.' }));
+  const sessionToken = cookie.slice(cookie.indexOf('=') + 1);
+  const sessionPayload = JSON.parse(Buffer.from(sessionToken.split('.')[0], 'base64url').toString('utf8'));
+  assert.equal(captured.body, JSON.stringify({
+    demo_id: 'cristian',
+    query: 'Explain the FMT source.',
+    session_id: sessionPayload.id,
+  }));
   assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
   const { turnId, ...publicBody } = body;
   assert.deepEqual(publicBody, { answer: 'A source-grounded answer.', category: 'A', llmInvoked: true, status: 'answered', generation: 'invoked', sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }], media: { status: 'unavailable', reason: 'provider_not_configured' } });
@@ -435,7 +441,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
+  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, pendingCoreSessionCleanup: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
@@ -1397,7 +1403,12 @@ test('emergency shutdown blocks new API access and aborts in-flight Core request
   const coreStarted = new Promise((resolve) => { coreStartedResolve = resolve; });
   const coreAborted = new Promise((resolve) => { coreAbortedResolve = resolve; });
   let coreCalls = 0;
-  const app = await setup(async (_url, init) => {
+  let cleanupCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      cleanupCalls += 1;
+      return Response.json({ status: 'ended', deleted_in_memory_traces: 1, deleted_media_jobs: 0 });
+    }
     coreCalls += 1;
     coreStartedResolve();
     return new Promise((_resolve, reject) => {
@@ -1424,6 +1435,7 @@ test('emergency shutdown blocks new API access and aborts in-flight Core request
   assert.equal(pendingResponse.status, 503);
   assert.equal((await pendingResponse.json()).error.code, 'emergency_shutdown');
   assert.equal(coreCalls, 1);
+  assert.equal(cleanupCalls, 1);
 
   const health = await (await fetch(`${app.origin}/api/health`)).json();
   assert.equal(health.status, 'shutdown');
@@ -1520,4 +1532,153 @@ test('emergency shutdown aborts an in-flight media provider and prevents answer 
   assert.equal(health.emergencyShutdown, true);
   assert.equal(health.activeMediaJobs, 0);
   assert.equal(health.terminalMediaJobs, 0);
+});
+
+
+test('session logout requests Core deletion using only the opaque signed session ID', async (t) => {
+  let coreEndPayload;
+  let coreEndCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreEndCalls += 1;
+      coreEndPayload = JSON.parse(init.body);
+      return Response.json({ status: 'ended', deleted_in_memory_traces: 1, deleted_media_jobs: 0 });
+    }
+    return Response.json(coreReply);
+  });
+  t.after(app.close);
+
+  const { response, cookie } = await app.login();
+  const sessionToken = cookie.slice(cookie.indexOf('=') + 1);
+  const payload = JSON.parse(Buffer.from(sessionToken.split('.')[0], 'base64url').toString('utf8'));
+  const ended = await fetch(`${app.origin}/api/session/end`, {
+    method: 'POST',
+    headers: { cookie },
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(ended.status, 204);
+  assert.equal(coreEndCalls, 1);
+  assert.deepEqual(coreEndPayload, { session_id: payload.id });
+  assert.equal(payload.id.length, 24);
+  assert.equal((await (await fetch(`${app.origin}/api/health`)).json()).pendingCoreSessionCleanup, 0);
+});
+
+
+test('expired sessions retry Core trace deletion after a transient Core outage', async (t) => {
+  let time = 10_000;
+  let coreAttempts = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreAttempts += 1;
+      if (coreAttempts === 1) throw new Error('synthetic Core offline');
+      return Response.json({ status: 'ended' });
+    }
+    return Response.json(coreReply);
+  }, { INVESTOR_SESSION_TTL_MS: '300000' }, {
+    now: () => time,
+    cleanupIntervalMs: 10,
+  });
+  t.after(app.close);
+
+  const { response, cookie } = await app.login();
+  assert.equal(response.status, 200);
+  time += 300_001;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(coreAttempts >= 2, true);
+  assert.equal(health.pendingCoreSessionCleanup, 0);
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'After expiry?' }),
+  });
+  assert.equal(query.status, 401);
+});
+
+
+test('logout aborts same-session in-flight Core query and purges its Core traces', async (t) => {
+  let queryStarted;
+  const started = new Promise((resolve) => { queryStarted = resolve; });
+  let queryAborted = false;
+  let coreCleanupCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreCleanupCalls += 1;
+      return Response.json({ status: 'ended', deleted_in_memory_traces: 1, deleted_media_jobs: 0 });
+    }
+    if (String(url).endsWith('/investor-demo/query')) {
+      queryStarted();
+      return await new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          queryAborted = true;
+          reject(new DOMException('request aborted', 'AbortError'));
+        }, { once: true });
+      });
+    }
+    return Response.json(coreReply);
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pendingQuery = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic in-flight query' }),
+  });
+  await started;
+  const logout = await fetch(`${app.origin}/api/session/end`, {
+    method: 'POST',
+    headers: { cookie },
+  });
+  const queryResult = await pendingQuery;
+
+  assert.equal(logout.status, 204);
+  assert.equal(queryAborted, true);
+  assert.equal(coreCleanupCalls, 1);
+  assert.equal(queryResult.status, 410);
+  assert.equal((await queryResult.json()).error.code, 'session_ended');
+});
+
+
+test('emergency shutdown aborts in-flight queries and requests Core trace deletion', async (t) => {
+  let queryStarted;
+  const started = new Promise((resolve) => { queryStarted = resolve; });
+  let queryAborted = false;
+  let coreCleanupCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreCleanupCalls += 1;
+      return Response.json({ status: 'ended' });
+    }
+    if (String(url).endsWith('/investor-demo/query')) {
+      queryStarted();
+      return await new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => {
+          queryAborted = true;
+          reject(new DOMException('shutdown', 'AbortError'));
+        }, { once: true });
+      });
+    }
+    return Response.json(coreReply);
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pendingQuery = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic in-flight query' }),
+  });
+  await started;
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'true';
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  const queryResult = await pendingQuery;
+
+  assert.equal(health.emergencyShutdown, true);
+  assert.equal(queryAborted, true);
+  assert.equal(coreCleanupCalls, 1);
+  assert.equal(queryResult.status, 503);
+  assert.equal((await queryResult.json()).error.code, 'emergency_shutdown');
 });

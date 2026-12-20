@@ -38,3 +38,12 @@ Configure `VM_PARTICIPANT_CONSENT_REGISTRY_PATH` and `VM_PARTICIPANT_CONSENT_HMA
 Set `INVESTOR_EMERGENCY_SHUTDOWN=true` in the Investor server environment. The process latches the state until restart, aborts in-flight Core queries, cancels active media jobs, deletes session-owned protected media and revokes all in-memory sessions. New API routes return 503; only `GET /api/health` and `POST /api/session/end` remain available. Static UI assets remain served, but the browser cannot start a session.
 
 The matching Core switch is `CORE_EMERGENCY_SHUTDOWN=true`. See the Core [emergency shutdown runbook](https://github.com/Somos-Felices/veridical-mind-core/blob/main/docs/EMERGENCY_SHUTDOWN_RUNBOOK.md). Cristian owns shutdown/restart authorization; turn the flag off only after written restart approval and a process restart. This does not replace host/ingress isolation, third-party credential revocation, Qdrant/backup review or verified deletion.
+
+
+## Session privacy and Core memory cleanup
+
+The browser transcript is cleared on logout or session expiry and is never written to browser storage. The server derives an opaque 24-character session ID from its signed HttpOnly cookie; this ID is never accepted from browser JSON. Each Core query trace is bound to that ID in memory only.
+
+Logout, expiry, and emergency shutdown abort in-flight queries, cancel session media jobs, remove protected media, and request Core to delete that session's MRM trace/vector/source-reference records and media-job metadata. Core maintains a bounded logout tombstone so a query finishing after logout cannot recreate the trace. Other sessions remain isolated. The Investor health endpoint exposes only the count of pending Core cleanup requests; when Core is unavailable, the retry queue holds opaque session IDs only.
+
+The persistent Core MRM JSONL and optional external telemetry are aggregate-only; they do not store query text, source identifiers, session identifiers or query vectors. No conversation transcript is persisted.

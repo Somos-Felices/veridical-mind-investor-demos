@@ -398,7 +398,41 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   );
   const now = options.now || (() => Date.now());
   const sessions = new Map();
+  const pendingCoreSessionCleanup = new Set();
+  const coreSessionCleanupInFlight = new Set();
   const activeMediaJobs = new Map();
+
+  function cancelSessionRequests(sessionId, reason = 'Investor session ended') {
+    const controllers = activeSessionRequests.get(sessionId);
+    if (!controllers) return;
+    for (const controller of controllers) {
+      controller.abort(new DOMException(reason, 'AbortError'));
+    }
+    activeSessionRequests.delete(sessionId);
+  }
+
+  async function notifyCoreSessionEnded(sessionId) {
+    if (!sessionId || !coreUrl || !coreKey) return false;
+    pendingCoreSessionCleanup.add(sessionId);
+    if (coreSessionCleanupInFlight.has(sessionId)) return false;
+    coreSessionCleanupInFlight.add(sessionId);
+    try {
+      const response = await fetchImpl(`${coreUrl}/investor-demo/session/end`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId }),
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (!response.ok) return false;
+      pendingCoreSessionCleanup.delete(sessionId);
+      return true;
+    } catch {
+      // Keep only the opaque session ID for retry. No prompt, answer or media is queued.
+      return false;
+    } finally {
+      coreSessionCleanupInFlight.delete(sessionId);
+    }
+  }
   const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
   // Terminal jobs remain briefly pollable for clients that need the final state,
   // but they must not occupy the active-job capacity for the full media TTL.
@@ -425,6 +459,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   }
   const shutdownController = new AbortController();
   const activeRequestControllers = new Set();
+  const activeSessionRequests = new Map();
   let emergencyShutdownLatched = false;
   let emergencyShutdownApplied = false;
 
@@ -439,7 +474,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       shutdownController.abort(reason);
       for (const controller of activeRequestControllers) controller.abort(reason);
       for (const sessionId of sessions.keys()) {
+        cancelSessionRequests(sessionId, 'Investor emergency shutdown');
         try { mediaStore.deleteSession(sessionId); } catch { /* continue fail-closed revocation */ }
+        void notifyCoreSessionEnded(sessionId);
       }
       sessions.clear();
       const currentTime = now();
@@ -517,6 +554,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider),
           mediaStore: 'in_memory', mediaStoreDurable: false,
           activeMediaJobs: activeJobs, terminalMediaJobs: terminalJobs,
+          pendingCoreSessionCleanup: pendingCoreSessionCleanup.size,
           mediaJobCapacity: 512, mediaJobRetentionMs: mediaTtlMs,
           terminalJobRetentionMs,
         });
@@ -531,7 +569,20 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!constantTimeEqual(body.accessCode, accessCode)) throw new HttpError(401, 'invalid_access_code', 'That access code is not valid.');
         const currentTime = now();
         for (const [id, expiresAt] of sessions) {
-          if (expiresAt <= currentTime) sessions.delete(id);
+          if (expiresAt > currentTime) continue;
+          sessions.delete(id);
+          cancelSessionRequests(id, 'Investor session expired');
+          try { mediaStore.deleteSession(id); } catch { /* periodic cleanup retries protected media */ }
+          for (const [turnId, entry] of activeMediaJobs) {
+            if (entry.sessionId !== id) continue;
+            if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+              entry.job.state = 'cancelled';
+              entry.job.finishedAt = currentTime;
+              entry.job.cancellation.abort(new DOMException('Session expired', 'AbortError'));
+            }
+            activeMediaJobs.delete(turnId);
+          }
+          void notifyCoreSessionEnded(id);
         }
         if (sessions.size >= maxActiveSessions) {
           throw new HttpError(503, 'session_capacity_reached', 'The demo is at session capacity. Please try again later.');
@@ -549,9 +600,11 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           const id = readSessionId(req, secret, sessions, now());
           if (id) {
             sessions.delete(id);
-            mediaStore.deleteSession(id);
+            cancelSessionRequests(id);
+            try { mediaStore.deleteSession(id); } catch { /* Core trace deletion still proceeds */ }
             for (const [, entry] of activeMediaJobs) if (entry.sessionId === id) entry.job.cancellation.abort();
             for (const [turnId, entry] of activeMediaJobs) if (entry.sessionId === id) activeMediaJobs.delete(turnId);
+            await notifyCoreSessionEnded(id);
           }
         }
         res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
@@ -698,7 +751,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const requestAbort = new AbortController();
         activeRequestControllers.add(requestAbort);
-        const removeActiveRequest = () => activeRequestControllers.delete(requestAbort);
+        if (!activeSessionRequests.has(sessionId)) activeSessionRequests.set(sessionId, new Set());
+        activeSessionRequests.get(sessionId).add(requestAbort);
+        const removeActiveRequest = () => {
+          activeRequestControllers.delete(requestAbort);
+          const controllers = activeSessionRequests.get(sessionId);
+          controllers?.delete(requestAbort);
+          if (controllers?.size === 0) activeSessionRequests.delete(sessionId);
+        };
         res.once('finish', removeActiveRequest);
         res.once('close', () => {
           removeActiveRequest();
@@ -720,11 +780,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
             method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
-            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
+            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim(), session_id: sessionId }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
           });
         } catch (e) {
           if (emergencyShutdownActive()) {
             throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
+          }
+          if (requestAbort.signal.aborted) {
+            throw new HttpError(410, 'session_ended', 'This investor session has ended.');
           }
           throw new HttpError(e?.name === 'TimeoutError' ? 504 : 502, e?.name === 'TimeoutError' ? 'core_timeout' : 'core_unavailable', e?.name === 'TimeoutError' ? 'The knowledge service took too long. Try again.' : 'The knowledge service is temporarily unavailable. Try again.');
         }
@@ -735,7 +798,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (emergencyShutdownActive()) {
           throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
         }
-        if (requestAbort.signal.aborted) return;
+        if (requestAbort.signal.aborted) {
+          throw new HttpError(410, 'session_ended', 'This investor session has ended.');
+        }
         const result = publicResult(data);
         if (result.category === 'A' || result.category === 'B') {
           if (!result.llmInvoked) {
@@ -1035,6 +1100,8 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     for (const [sessionId, expiresAt] of sessions) {
       if (expiresAt > currentTime) continue;
       sessions.delete(sessionId);
+      cancelSessionRequests(sessionId, 'Investor session expired');
+      void notifyCoreSessionEnded(sessionId);
       try {
         mediaStore.deleteSession(sessionId);
       } catch {
@@ -1049,6 +1116,10 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         }
         activeMediaJobs.delete(turnId);
       }
+    }
+
+    for (const sessionId of pendingCoreSessionCleanup) {
+      void notifyCoreSessionEnded(sessionId);
     }
 
     for (const [turnId, entry] of activeMediaJobs) {
