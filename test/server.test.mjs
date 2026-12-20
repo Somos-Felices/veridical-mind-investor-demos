@@ -435,7 +435,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
+  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, pendingCoreSessionCleanup: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
@@ -1520,4 +1520,67 @@ test('emergency shutdown aborts an in-flight media provider and prevents answer 
   assert.equal(health.emergencyShutdown, true);
   assert.equal(health.activeMediaJobs, 0);
   assert.equal(health.terminalMediaJobs, 0);
+});
+
+
+test('session logout requests Core deletion using only the opaque signed session ID', async (t) => {
+  let coreEndPayload;
+  let coreEndCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreEndCalls += 1;
+      coreEndPayload = JSON.parse(init.body);
+      return Response.json({ status: 'ended', deleted_in_memory_traces: 1, deleted_media_jobs: 0 });
+    }
+    return Response.json(coreReply);
+  });
+  t.after(app.close);
+
+  const { response, cookie } = await app.login();
+  const sessionToken = cookie.slice(cookie.indexOf('=') + 1);
+  const payload = JSON.parse(Buffer.from(sessionToken.split('.')[0], 'base64url').toString('utf8'));
+  const ended = await fetch(`${app.origin}/api/session/end`, {
+    method: 'POST',
+    headers: { cookie },
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(ended.status, 204);
+  assert.equal(coreEndCalls, 1);
+  assert.deepEqual(coreEndPayload, { session_id: payload.id });
+  assert.equal(payload.id.length, 24);
+  assert.equal((await (await fetch(`${app.origin}/api/health`)).json()).pendingCoreSessionCleanup, 0);
+});
+
+
+test('expired sessions retry Core trace deletion after a transient Core outage', async (t) => {
+  let time = 10_000;
+  let coreAttempts = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      coreAttempts += 1;
+      if (coreAttempts === 1) throw new Error('synthetic Core offline');
+      return Response.json({ status: 'ended' });
+    }
+    return Response.json(coreReply);
+  }, { INVESTOR_SESSION_TTL_MS: '300000' }, {
+    now: () => time,
+    cleanupIntervalMs: 10,
+  });
+  t.after(app.close);
+
+  const { response, cookie } = await app.login();
+  assert.equal(response.status, 200);
+  time += 300_001;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(coreAttempts >= 2, true);
+  assert.equal(health.pendingCoreSessionCleanup, 0);
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'After expiry?' }),
+  });
+  assert.equal(query.status, 401);
 });
