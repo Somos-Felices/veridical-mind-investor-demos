@@ -1403,7 +1403,12 @@ test('emergency shutdown blocks new API access and aborts in-flight Core request
   const coreStarted = new Promise((resolve) => { coreStartedResolve = resolve; });
   const coreAborted = new Promise((resolve) => { coreAbortedResolve = resolve; });
   let coreCalls = 0;
-  const app = await setup(async (_url, init) => {
+  let cleanupCalls = 0;
+  const app = await setup(async (url, init) => {
+    if (String(url).endsWith('/investor-demo/session/end')) {
+      cleanupCalls += 1;
+      return Response.json({ status: 'ended', deleted_in_memory_traces: 1, deleted_media_jobs: 0 });
+    }
     coreCalls += 1;
     coreStartedResolve();
     return new Promise((_resolve, reject) => {
@@ -1430,6 +1435,7 @@ test('emergency shutdown blocks new API access and aborts in-flight Core request
   assert.equal(pendingResponse.status, 503);
   assert.equal((await pendingResponse.json()).error.code, 'emergency_shutdown');
   assert.equal(coreCalls, 1);
+  assert.equal(cleanupCalls, 1);
 
   const health = await (await fetch(`${app.origin}/api/health`)).json();
   assert.equal(health.status, 'shutdown');
