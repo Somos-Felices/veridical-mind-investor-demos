@@ -1278,3 +1278,50 @@ test('default terminal job retention never exceeds the media TTL', async (t) => 
   assert.equal(health.mediaJobRetentionMs, 10_000);
   assert.equal(health.terminalJobRetentionMs, 10_000);
 });
+
+
+test('failed media jobs are terminally retained only for the configured interval', async (t) => {
+  let time = Date.now();
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'failed-terminal-job-retention-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+    INVESTOR_MEDIA_TTL_MS: '10000',
+    INVESTOR_MEDIA_TERMINAL_RETENTION_MS: '1000',
+  }, {
+    now: () => time,
+    cleanupIntervalMs: 10,
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      throw new Error('synthetic provider failure');
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic failed job retention test' }),
+  });
+  const result = await query.json();
+  assert.equal(query.status, 200);
+  assert.equal(result.media.reason, 'provider_failed');
+
+  const beforeExpiry = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(beforeExpiry.activeMediaJobs, 0);
+  assert.equal(beforeExpiry.terminalMediaJobs, 1);
+  const status = await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 200);
+  assert.equal((await status.json()).state, 'failed');
+
+  time += 1001;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const afterExpiry = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(afterExpiry.activeMediaJobs, 0);
+  assert.equal(afterExpiry.terminalMediaJobs, 0);
+  const expired = await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } });
+  assert.equal(expired.status, 404);
+});

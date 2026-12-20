@@ -881,7 +881,10 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             } finally {
               clearTimeout(timeout);
               controller.abort();
-              if (job.state === 'running') job.state = 'failed';
+              if (job.state === 'running') {
+                job.state = 'failed';
+                job.finishedAt = now();
+              }
             }
           }
         } else {
