@@ -558,7 +558,19 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!constantTimeEqual(body.accessCode, accessCode)) throw new HttpError(401, 'invalid_access_code', 'That access code is not valid.');
         const currentTime = now();
         for (const [id, expiresAt] of sessions) {
-          if (expiresAt <= currentTime) sessions.delete(id);
+          if (expiresAt > currentTime) continue;
+          sessions.delete(id);
+          try { mediaStore.deleteSession(id); } catch { /* periodic cleanup retries protected media */ }
+          for (const [turnId, entry] of activeMediaJobs) {
+            if (entry.sessionId !== id) continue;
+            if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+              entry.job.state = 'cancelled';
+              entry.job.finishedAt = currentTime;
+              entry.job.cancellation.abort(new DOMException('Session expired', 'AbortError'));
+            }
+            activeMediaJobs.delete(turnId);
+          }
+          void notifyCoreSessionEnded(id);
         }
         if (sessions.size >= maxActiveSessions) {
           throw new HttpError(503, 'session_capacity_reached', 'The demo is at session capacity. Please try again later.');
