@@ -398,7 +398,32 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   );
   const now = options.now || (() => Date.now());
   const sessions = new Map();
+  const pendingCoreSessionCleanup = new Set();
+  const coreSessionCleanupInFlight = new Set();
   const activeMediaJobs = new Map();
+
+  async function notifyCoreSessionEnded(sessionId) {
+    if (!sessionId || !coreUrl || !coreKey) return false;
+    pendingCoreSessionCleanup.add(sessionId);
+    if (coreSessionCleanupInFlight.has(sessionId)) return false;
+    coreSessionCleanupInFlight.add(sessionId);
+    try {
+      const response = await fetchImpl(`${coreUrl}/investor-demo/session/end`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ session_id: sessionId }),
+        signal: AbortSignal.timeout(2_000),
+      });
+      if (!response.ok) return false;
+      pendingCoreSessionCleanup.delete(sessionId);
+      return true;
+    } catch {
+      // Keep only the opaque session ID for retry. No prompt, answer or media is queued.
+      return false;
+    } finally {
+      coreSessionCleanupInFlight.delete(sessionId);
+    }
+  }
   const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
   // Terminal jobs remain briefly pollable for clients that need the final state,
   // but they must not occupy the active-job capacity for the full media TTL.
@@ -440,6 +465,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       for (const controller of activeRequestControllers) controller.abort(reason);
       for (const sessionId of sessions.keys()) {
         try { mediaStore.deleteSession(sessionId); } catch { /* continue fail-closed revocation */ }
+        void notifyCoreSessionEnded(sessionId);
       }
       sessions.clear();
       const currentTime = now();
@@ -517,6 +543,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider),
           mediaStore: 'in_memory', mediaStoreDurable: false,
           activeMediaJobs: activeJobs, terminalMediaJobs: terminalJobs,
+          pendingCoreSessionCleanup: pendingCoreSessionCleanup.size,
           mediaJobCapacity: 512, mediaJobRetentionMs: mediaTtlMs,
           terminalJobRetentionMs,
         });
@@ -552,6 +579,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             mediaStore.deleteSession(id);
             for (const [, entry] of activeMediaJobs) if (entry.sessionId === id) entry.job.cancellation.abort();
             for (const [turnId, entry] of activeMediaJobs) if (entry.sessionId === id) activeMediaJobs.delete(turnId);
+            await notifyCoreSessionEnded(id);
           }
         }
         res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
@@ -720,7 +748,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
             method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
-            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
+            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim(), session_id: sessionId }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
           });
         } catch (e) {
           if (emergencyShutdownActive()) {
@@ -1035,6 +1063,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     for (const [sessionId, expiresAt] of sessions) {
       if (expiresAt > currentTime) continue;
       sessions.delete(sessionId);
+      void notifyCoreSessionEnded(sessionId);
       try {
         mediaStore.deleteSession(sessionId);
       } catch {
@@ -1049,6 +1078,10 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         }
         activeMediaJobs.delete(turnId);
       }
+    }
+
+    for (const sessionId of pendingCoreSessionCleanup) {
+      void notifyCoreSessionEnded(sessionId);
     }
 
     for (const [turnId, entry] of activeMediaJobs) {
