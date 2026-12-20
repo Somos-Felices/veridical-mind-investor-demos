@@ -401,7 +401,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   // but they must not occupy the active-job capacity for the full media TTL.
   const terminalJobRetentionMs = positiveInteger(
     config.INVESTOR_MEDIA_TERMINAL_RETENTION_MS,
-    60_000,
+    Math.min(60_000, mediaTtlMs),
     1_000,
     mediaTtlMs,
   );
