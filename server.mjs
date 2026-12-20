@@ -732,6 +732,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!upstream.ok) throw new HttpError(upstream.status === 429 ? 503 : 502, 'core_request_failed', 'The knowledge service could not answer right now. Try again.');
         let data;
         try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
+        if (emergencyShutdownActive()) {
+          throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
+        }
         if (requestAbort.signal.aborted) return;
         const result = publicResult(data);
         if (result.category === 'A' || result.category === 'B') {
@@ -902,6 +905,21 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               turn.mediaStatus = 'ready';
               job.state = 'ready';
             } catch (error) {
+              if (emergencyShutdownActive()) {
+                job.state = 'cancelled';
+                job.finishedAt = now();
+                job.cancellation.abort(new DOMException('Investor emergency shutdown', 'AbortError'));
+                turn.providerStatus = 'failed';
+                turn.mediaStatus = 'interrupted';
+                turn.failureCategory = 'emergency_shutdown';
+                mediaStore.deleteTurn(sessionId, result.turnId);
+                return json(res, 503, {
+                  error: {
+                    code: 'emergency_shutdown',
+                    message: 'This investor preview is temporarily disabled by its owner.',
+                  },
+                });
+              }
               if (requestAbort.signal.aborted) {
                 // A disconnected browser is also a job cancellation. Mark the
                 // record terminal so polling cannot report a stale "running"
