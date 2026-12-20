@@ -1474,3 +1474,50 @@ test('emergency shutdown is latched until process restart', async (t) => {
   });
   assert.equal(logout.status, 204);
 });
+
+
+test('emergency shutdown aborts an in-flight media provider and prevents answer or media delivery', async (t) => {
+  let providerStartedResolve;
+  let providerAbortedResolve;
+  const providerStarted = new Promise((resolve) => { providerStartedResolve = resolve; });
+  const providerAborted = new Promise((resolve) => { providerAbortedResolve = resolve; });
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'emergency-shutdown-media-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    cleanupIntervalMs: 10,
+    enableMediaProvider: true,
+    mediaProvider: { async generate(_input, { signal }) {
+      providerStartedResolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          providerAbortedResolve();
+          reject(Object.assign(new Error('synthetic provider aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic provider shutdown test' }),
+  });
+  await providerStarted;
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'true';
+  await providerAborted;
+
+  const response = await pending;
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.error.code, 'emergency_shutdown');
+  assert.equal(body.answer, undefined);
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.emergencyShutdown, true);
+  assert.equal(health.activeMediaJobs, 0);
+  assert.equal(health.terminalMediaJobs, 0);
+});
