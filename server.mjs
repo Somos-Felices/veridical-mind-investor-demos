@@ -503,7 +503,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         // Signed sessions are also tracked server-side so a copied cookie
         // stops working immediately after logout.
         if (secret) {
-          const id = readSessionId(req, secret, sessions);
+          const id = readSessionId(req, secret, sessions, now());
           if (id) {
             sessions.delete(id);
             mediaStore.deleteSession(id);
@@ -516,7 +516,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       }
       if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/') && url.pathname.endsWith('/cancel')) {
         if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
+        const sessionId = readSessionId(req, secret, sessions, now());
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/cancel$/.exec(url.pathname);
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
@@ -531,7 +531,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       }
       if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/') && url.pathname.endsWith('/event')) {
         if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
+        const sessionId = readSessionId(req, secret, sessions, now());
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})\/event$/.exec(url.pathname);
         const body = await bodyJson(req);
@@ -551,7 +551,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       }
       if (req.method === 'GET' && url.pathname.startsWith('/api/media/') && !url.pathname.startsWith('/api/media/jobs/')) {
         if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
+        const sessionId = readSessionId(req, secret, sessions, now());
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const match = /^\/api\/media\/([A-Za-z0-9_-]{32})$/.exec(url.pathname);
         if (!match) throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
@@ -578,7 +578,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       }
       if (req.method === 'POST' && url.pathname === '/api/media/ack') {
         if (!secret) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
+        const sessionId = readSessionId(req, secret, sessions, now());
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const body = await bodyJson(req);
         const allowedKeys = new Set(['mediaUrl', 'turnId', 'identityRef', 'stage', 'atMs', 'sequence', 'presentationTimeMs', 'syncErrorMs', 'droppedFrames', 'audioUnderruns']);
@@ -635,8 +635,8 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         return res.end();
       }
       if (req.method === 'GET' && url.pathname.startsWith('/api/media/jobs/')) {
-        if (!secret || !readSessionId(req, secret, sessions)) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
-        const sessionId = readSessionId(req, secret, sessions);
+        if (!secret || !readSessionId(req, secret, sessions, now())) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        const sessionId = readSessionId(req, secret, sessions, now());
         const match = /^\/api\/media\/jobs\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
@@ -651,7 +651,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'POST' && url.pathname === '/api/query') {
-        const sessionId = secret ? readSessionId(req, secret, sessions) : null;
+        const sessionId = secret ? readSessionId(req, secret, sessions, now()) : null;
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const requestAbort = new AbortController();
         res.once('close', () => { if (!res.writableEnded) requestAbort.abort(); });
@@ -898,7 +898,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         return json(res, 200, result);
       }
       if (req.method === 'POST' && url.pathname === '/api/avatar/synthetic/query') {
-        if (!secret || !readSessionId(req, secret, sessions)) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
+        if (!secret || !readSessionId(req, secret, sessions, now())) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         if (!allowQuery(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Please wait a moment before asking another question.');
         }
