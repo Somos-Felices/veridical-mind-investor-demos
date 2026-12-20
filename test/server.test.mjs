@@ -1207,5 +1207,6 @@ test('client disconnect marks an active media job terminally cancelled', async (
   assert.equal((await status.json()).state, 'cancelled');
 
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.equal(health.activeMediaJobs, 1); // Terminal jobs remain pollable until bounded pruning.
+  assert.equal(health.activeMediaJobs, 0);
+  assert.equal(health.terminalMediaJobs, 1); // The cancelled result remains pollable briefly.
 });
