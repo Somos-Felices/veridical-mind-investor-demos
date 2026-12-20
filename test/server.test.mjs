@@ -43,7 +43,13 @@ test('proxies the selected Cristian identity through Core investor query, and fi
   assert.equal(captured.url, 'http://core.test/investor-demo/query');
   assert.equal(captured.headers.authorization, 'Bearer server-only-test-token');
   assert.equal(captured.headers['x-request-id'], res.headers.get('x-request-id'));
-  assert.equal(captured.body, JSON.stringify({ demo_id: 'cristian', query: 'Explain the FMT source.' }));
+  const sessionToken = cookie.slice(cookie.indexOf('=') + 1);
+  const sessionPayload = JSON.parse(Buffer.from(sessionToken.split('.')[0], 'base64url').toString('utf8'));
+  assert.equal(captured.body, JSON.stringify({
+    demo_id: 'cristian',
+    query: 'Explain the FMT source.',
+    session_id: sessionPayload.id,
+  }));
   assert.match(body.turnId, /^[A-Za-z0-9_-]{24}$/);
   const { turnId, ...publicBody } = body;
   assert.deepEqual(publicBody, { answer: 'A source-grounded answer.', category: 'A', llmInvoked: true, status: 'answered', generation: 'invoked', sources: [{ source: 'approved-c01', title: 'Approved account', section: 'Chapter 2', language: null, version: 'v1', locators: [{ id: 'approved-loc-1', type: 'paragraph', value: 'paragraph-2' }] }], media: { status: 'unavailable', reason: 'provider_not_configured' } });
