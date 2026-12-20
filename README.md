@@ -17,7 +17,7 @@ Run `npm run smoke:e2e` for an explicit local end-to-end check. It reads `.env` 
 
 ## What is implemented
 
-- Access-code entry with an one-hour default signed, HttpOnly, SameSite session cookie (configurable from five minutes to two hours). The browser clears the visible transcript and unsent question on logout or session expiry; raw conversation history is not persisted in browser storage.
+- Access-code entry with a one-hour default signed, HttpOnly, SameSite session cookie (configurable from five minutes to two hours). The browser clears the visible transcript and unsent question on logout or session expiry; raw conversation history is not persisted in browser storage.
 - Four labelled identities with explicit server-provided readiness states; unverified identities cannot be queried.
 - Switching identities clears the visible conversation and interrupts existing avatar playback.
 - Strict question request validation, server-side rate limiting, configurable Core upstream timeout for local inference, safe error handling, and filtered evidence references.
