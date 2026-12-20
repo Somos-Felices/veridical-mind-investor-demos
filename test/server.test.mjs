@@ -1366,3 +1366,18 @@ test('invalid session lifetime configuration falls back to the one-hour default'
   assert.equal(body.expiresAt - Date.now() >= 60 * 60 * 1000 - 2_000, true);
   assert.match(response.headers.get('set-cookie'), /Max-Age=3600/);
 });
+
+
+test('browser transcript remains memory-only and is cleared on session termination', async (t) => {
+  const app = await setup();
+  t.after(app.close);
+
+  const response = await fetch(`${app.origin}/app.js`);
+  const source = await response.text();
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(source, /localStorage|sessionStorage|indexedDB/);
+  assert.match(source, /sessionExpiryTimer/);
+  assert.match(source, /void endSession\('Your session expired/);
+  assert.match(source, /activeQueryController\?\.abort\(\)/);
+  assert.match(source, /showWelcome\(\)/);
+});
