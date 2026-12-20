@@ -19,7 +19,8 @@ const coreReply = {
 };
 
 async function setup(fetchImpl = async () => Response.json(coreReply), configOverrides = {}, options = {}) {
-  const server = createServer({ ...config, ...configOverrides }, fetchImpl, options);
+  const serverConfig = { ...config, ...configOverrides };
+  const server = createServer(serverConfig, fetchImpl, options);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   const close = () => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
@@ -27,7 +28,7 @@ async function setup(fetchImpl = async () => Response.json(coreReply), configOve
     const res = await fetch(`${origin}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accessCode: config.INVESTOR_DEMO_ACCESS_CODE }) });
     return { response: res, cookie: res.headers.get('set-cookie').split(';')[0] };
   };
-  return { origin, close, login };
+  return { origin, close, login, config: serverConfig };
 }
 
 test('proxies the selected Cristian identity through Core investor query, and filters public output', async (t) => {
@@ -434,7 +435,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
+  assert.deepEqual(health, { status: 'ok', emergencyShutdown: false, service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
@@ -1387,4 +1388,136 @@ test('browser transcript remains memory-only and is cleared on session terminati
   assert.match(source, /void endSession\('Your session expired/);
   assert.match(source, /activeQueryController\?\.abort\(\)/);
   assert.match(source, /showWelcome\(\)/);
+});
+
+
+test('emergency shutdown blocks new API access and aborts in-flight Core requests', async (t) => {
+  let coreStartedResolve;
+  let coreAbortedResolve;
+  const coreStarted = new Promise((resolve) => { coreStartedResolve = resolve; });
+  const coreAborted = new Promise((resolve) => { coreAbortedResolve = resolve; });
+  let coreCalls = 0;
+  const app = await setup(async (_url, init) => {
+    coreCalls += 1;
+    coreStartedResolve();
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        coreAbortedResolve();
+        reject(Object.assign(new Error('synthetic Core request aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    });
+  }, {}, { cleanupIntervalMs: 10 });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pendingQuery = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic emergency shutdown test' }),
+  });
+
+  await coreStarted;
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'true';
+  await coreAborted;
+
+  const pendingResponse = await pendingQuery;
+  assert.equal(pendingResponse.status, 503);
+  assert.equal((await pendingResponse.json()).error.code, 'emergency_shutdown');
+  assert.equal(coreCalls, 1);
+
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.status, 'shutdown');
+  assert.equal(health.emergencyShutdown, true);
+  assert.equal(health.activeMediaJobs, 0);
+
+  const login = await fetch(`${app.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  assert.equal(login.status, 503);
+  assert.equal((await login.json()).error.code, 'emergency_shutdown');
+
+  const logout = await fetch(`${app.origin}/api/session/end`, {
+    method: 'POST',
+    headers: { cookie },
+  });
+  assert.equal(logout.status, 204);
+  assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
+
+  const media = await fetch(`${app.origin}/api/media/synthetic-token`, { headers: { cookie } });
+  assert.equal(media.status, 503);
+  assert.equal((await media.json()).error.code, 'emergency_shutdown');
+});
+
+
+test('emergency shutdown is latched until process restart', async (t) => {
+  const app = await setup();
+  t.after(app.close);
+  const { cookie } = await app.login();
+
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'true';
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.emergencyShutdown, true);
+
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'false';
+  const login = await fetch(`${app.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  assert.equal(login.status, 503);
+
+  const logout = await fetch(`${app.origin}/api/session/end`, {
+    method: 'POST',
+    headers: { cookie },
+  });
+  assert.equal(logout.status, 204);
+});
+
+
+test('emergency shutdown aborts an in-flight media provider and prevents answer or media delivery', async (t) => {
+  let providerStartedResolve;
+  let providerAbortedResolve;
+  const providerStarted = new Promise((resolve) => { providerStartedResolve = resolve; });
+  const providerAborted = new Promise((resolve) => { providerAbortedResolve = resolve; });
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'emergency-shutdown-media-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+  }, {
+    cleanupIntervalMs: 10,
+    enableMediaProvider: true,
+    mediaProvider: { async generate(_input, { signal }) {
+      providerStartedResolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => {
+          providerAbortedResolve();
+          reject(Object.assign(new Error('synthetic provider aborted'), { name: 'AbortError' }));
+        }, { once: true });
+      });
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const pending = fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic provider shutdown test' }),
+  });
+  await providerStarted;
+  app.config.INVESTOR_EMERGENCY_SHUTDOWN = 'true';
+  await providerAborted;
+
+  const response = await pending;
+  assert.equal(response.status, 503);
+  const body = await response.json();
+  assert.equal(body.error.code, 'emergency_shutdown');
+  assert.equal(body.answer, undefined);
+  const health = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(health.emergencyShutdown, true);
+  assert.equal(health.activeMediaJobs, 0);
+  assert.equal(health.terminalMediaJobs, 0);
 });

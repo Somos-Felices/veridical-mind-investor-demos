@@ -31,3 +31,10 @@ See [docs/AVATAR_MEDIA_CONTRACT.md](docs/AVATAR_MEDIA_CONTRACT.md) for the media
 Karen, Demian and Marcela remain unavailable for production queries and media until each person's own written consent has been individually verified and recorded in the signed metadata register. Setting `INVESTOR_VERIFIED_IDENTITIES` alone cannot make these identities operational. The application rechecks consent scope before text queries and before media generation/access. The signed registry contains only a SHA-256 evidence reference and authorization metadata; the written consent itself stays outside Git and the application repository. With no configured or valid registry, these identities remain blocked. Synthetic-only fixtures remain a separate test path and must not contain or derive from participant data.
 
 Configure `VM_PARTICIPANT_CONSENT_REGISTRY_PATH` and `VM_PARTICIPANT_CONSENT_HMAC_KEY` only in the protected server environment after a consent has actually been received and verified. No consent records are supplied or implied by this repository.
+
+
+## Emergency shutdown
+
+Set `INVESTOR_EMERGENCY_SHUTDOWN=true` in the Investor server environment. The process latches the state until restart, aborts in-flight Core queries, cancels active media jobs, deletes session-owned protected media and revokes all in-memory sessions. New API routes return 503; only `GET /api/health` and `POST /api/session/end` remain available. Static UI assets remain served, but the browser cannot start a session.
+
+The matching Core switch is `CORE_EMERGENCY_SHUTDOWN=true`. See the Core [emergency shutdown runbook](https://github.com/Somos-Felices/veridical-mind-core/blob/main/docs/EMERGENCY_SHUTDOWN_RUNBOOK.md). Cristian owns shutdown/restart authorization; turn the flag off only after written restart approval and a process restart. This does not replace host/ingress isolation, third-party credential revocation, Qdrant/backup review or verified deletion.
