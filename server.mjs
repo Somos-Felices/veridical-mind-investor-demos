@@ -423,6 +423,38 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       || typeof mediaStore.prune !== 'function') {
     throw new TypeError('Protected media store does not implement the required interface.');
   }
+  const shutdownController = new AbortController();
+  const activeRequestControllers = new Set();
+  let emergencyShutdownLatched = false;
+  let emergencyShutdownApplied = false;
+
+  function emergencyShutdownActive() {
+    if (String(config.INVESTOR_EMERGENCY_SHUTDOWN || '').trim().toLowerCase() === 'true') {
+      emergencyShutdownLatched = true;
+    }
+    if (!emergencyShutdownLatched) return false;
+    if (!emergencyShutdownApplied) {
+      emergencyShutdownApplied = true;
+      const reason = new DOMException('Investor emergency shutdown', 'AbortError');
+      shutdownController.abort(reason);
+      for (const controller of activeRequestControllers) controller.abort(reason);
+      for (const sessionId of sessions.keys()) {
+        try { mediaStore.deleteSession(sessionId); } catch { /* continue fail-closed revocation */ }
+      }
+      sessions.clear();
+      const currentTime = now();
+      for (const entry of activeMediaJobs.values()) {
+        if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+          entry.job.state = 'cancelled';
+          entry.job.finishedAt = currentTime;
+          entry.job.cancellation.abort(reason);
+        }
+      }
+      activeMediaJobs.clear();
+    }
+    return true;
+  }
+
   const sessionAttemptLimit = positiveInteger(config.INVESTOR_SESSION_RATE_LIMIT, DEFAULT_SESSION_ATTEMPT_LIMIT, 1, 100);
   const sessionWindowMs = positiveInteger(config.INVESTOR_SESSION_RATE_WINDOW_MS, DEFAULT_SESSION_WINDOW_MS, 1_000, 24 * 60 * 60_000);
   const maxActiveSessions = positiveInteger(config.INVESTOR_MAX_ACTIVE_SESSIONS, DEFAULT_MAX_ACTIVE_SESSIONS, 1, 10_000);
@@ -459,6 +491,16 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     res.setHeader('x-request-id', requestId);
     try {
       const url = new URL(req.url || '/', 'http://localhost');
+      const emergencyShutdown = emergencyShutdownActive();
+      const shutdownExemption = (req.method === 'GET' && url.pathname === '/api/health')
+        || (req.method === 'POST' && url.pathname === '/api/session/end');
+      if (emergencyShutdown && url.pathname.startsWith('/api/') && !shutdownExemption) {
+        throw new HttpError(
+          503,
+          'emergency_shutdown',
+          'This investor preview is temporarily disabled by its owner.',
+        );
+      }
       if (req.method === 'GET' && url.pathname === '/api/health') {
         const currentTime = now();
         let activeJobs = 0;
@@ -470,7 +512,8 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           } else activeJobs += 1;
         }
         return json(res, 200, {
-          status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey),
+          status: emergencyShutdown ? 'shutdown' : 'ok', emergencyShutdown,
+          service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey),
           coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider),
           mediaStore: 'in_memory', mediaStoreDurable: false,
           activeMediaJobs: activeJobs, terminalMediaJobs: terminalJobs,
@@ -654,7 +697,13 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         const sessionId = secret ? readSessionId(req, secret, sessions, now()) : null;
         if (!sessionId) throw new HttpError(401, 'session_required', 'Enter the demo access code to continue.');
         const requestAbort = new AbortController();
-        res.once('close', () => { if (!res.writableEnded) requestAbort.abort(); });
+        activeRequestControllers.add(requestAbort);
+        const removeActiveRequest = () => activeRequestControllers.delete(requestAbort);
+        res.once('finish', removeActiveRequest);
+        res.once('close', () => {
+          removeActiveRequest();
+          if (!res.writableEnded) requestAbort.abort();
+        });
         if (!allowQuery(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Please wait a moment before asking another question.');
         }
@@ -671,9 +720,12 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
             method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
-            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal]),
+            body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim() }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
           });
         } catch (e) {
+          if (emergencyShutdownActive()) {
+            throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
+          }
           throw new HttpError(e?.name === 'TimeoutError' ? 504 : 502, e?.name === 'TimeoutError' ? 'core_timeout' : 'core_unavailable', e?.name === 'TimeoutError' ? 'The knowledge service took too long. Try again.' : 'The knowledge service is temporarily unavailable. Try again.');
         }
         if (upstream.status === 401 || upstream.status === 403) throw new HttpError(502, 'core_authentication_failed', 'The knowledge service rejected its server credentials.');
@@ -759,7 +811,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             });
             try {
               job.state = 'running';
-              const providerSignal = AbortSignal.any([controller.signal, job.cancellation.signal]);
+              const providerSignal = AbortSignal.any([controller.signal, job.cancellation.signal, shutdownController.signal]);
               const generated = await Promise.race([
                 Promise.resolve().then(async () => {
                   const output = await mediaProvider.generate({
