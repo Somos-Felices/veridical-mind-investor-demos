@@ -43,7 +43,7 @@ function mediaJobStateForOutcome(outcome) {
   return null;
 }
 
-function recordMediaJobOutcome(entry, outcome) {
+function recordMediaJobOutcome(entry, outcome, finishedAt = Date.now()) {
   if (!entry) return false;
   const targetState = mediaJobStateForOutcome(outcome);
   if (TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
@@ -60,6 +60,7 @@ function recordMediaJobOutcome(entry, outcome) {
   } else if (targetState === 'completed') {
     entry.job.state = targetState;
   }
+  if (targetState !== null) entry.job.finishedAt = finishedAt;
   return true;
 }
 
@@ -395,13 +396,21 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const now = options.now || (() => Date.now());
   const sessions = new Map();
   const activeMediaJobs = new Map();
+  const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
+  // Terminal jobs remain briefly pollable for clients that need the final state,
+  // but they must not occupy the active-job capacity for the full media TTL.
+  const terminalJobRetentionMs = positiveInteger(
+    config.INVESTOR_MEDIA_TERMINAL_RETENTION_MS,
+    60_000,
+    1_000,
+    mediaTtlMs,
+  );
   // The production entry point has no provider adapter. Tests and a future
   // explicitly reviewed server adapter may opt in through trusted options.
   const mediaEnabled = config.INVESTOR_MEDIA_ENABLED === 'true'
     && (options.enableMediaProvider === true || options.mediaProvider?.approved === true);
   const mediaProvider = mediaEnabled && typeof options.mediaProvider?.generate === 'function'
     ? options.mediaProvider : null;
-  const mediaTtlMs = positiveInteger(config.INVESTOR_MEDIA_TTL_MS, 5 * 60_000, 10_000, 60 * 60_000);
   const mediaProviderTimeoutMs = positiveInteger(config.INVESTOR_MEDIA_TIMEOUT_MS, 15_000, 500, 60_000);
   const cleanupIntervalMs = positiveInteger(options.cleanupIntervalMs, 5_000, 10, 60_000);
   const maxMediaEntries = positiveInteger(config.INVESTOR_MEDIA_MAX_ENTRIES, 256, 1, 4096);
@@ -446,7 +455,25 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     res.setHeader('x-request-id', requestId);
     try {
       const url = new URL(req.url || '/', 'http://localhost');
-      if (req.method === 'GET' && url.pathname === '/api/health') return json(res, 200, { status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey), coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider), mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: activeMediaJobs.size });
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        const currentTime = now();
+        let activeJobs = 0;
+        let terminalJobs = 0;
+        for (const entry of activeMediaJobs.values()) {
+          if (entry.createdAt + mediaTtlMs <= currentTime) continue;
+          if (TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
+            if (entry.job.finishedAt == null || entry.job.finishedAt + terminalJobRetentionMs > currentTime) terminalJobs += 1;
+          } else activeJobs += 1;
+        }
+        return json(res, 200, {
+          status: 'ok', service: 'investor-app', coreConfigured: Boolean(coreUrl && coreKey),
+          coreReachability: 'not_checked', mediaProviderConfigured: Boolean(mediaProvider),
+          mediaStore: 'in_memory', mediaStoreDurable: false,
+          activeMediaJobs: activeJobs, terminalMediaJobs: terminalJobs,
+          mediaJobCapacity: 512, mediaJobRetentionMs: mediaTtlMs,
+          terminalJobRetentionMs,
+        });
+      }
       if (req.method === 'POST' && url.pathname === '/api/session') {
         if (!allowSessionAttempt(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Too many sign-in attempts. Please wait before trying again.');
@@ -493,6 +520,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (['completed', 'failed', 'cancelled'].includes(entry.job.state)) throw new HttpError(409, 'job_terminal', 'Media job has already finished.');
         entry.job.cancellation.abort(new DOMException('Media job cancelled', 'AbortError'));
         entry.job.state = 'cancelled';
+        entry.job.finishedAt = now();
         mediaStore.deleteTurn(sessionId, match[1]);
         return json(res, 200, { turnId: match[1], state: 'cancelled' });
       }
@@ -513,7 +541,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             ], now())) {
           throw new HttpError(403, 'participant_consent_not_authorized', 'Written participant consent does not authorize media events.');
         }
-        recordMediaJobOutcome(entry, body.outcome);
+        recordMediaJobOutcome(entry, body.outcome, now());
         return json(res, 200, { turnId: match[1], state: entry.job.state });
       }
       if (req.method === 'GET' && url.pathname.startsWith('/api/media/') && !url.pathname.startsWith('/api/media/jobs/')) {
@@ -575,7 +603,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         turn.eventStage = body.stage;
         const active = activeMediaJobs.get(body.turnId);
         const acceptedJobEvent = active?.sessionId === sessionId
-          ? recordMediaJobOutcome(active, body.stage)
+          ? recordMediaJobOutcome(active, body.stage, now())
           : false;
         if (body.stage === 'video_first_frame_presented' || body.stage === 'video_frame_presented') {
           const sequence = Number.isInteger(body.sequence) && body.sequence >= 0 ? body.sequence : null;
@@ -678,11 +706,26 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
               eventStage: null,
               videoSequence: 0,
             };
-            const job = { state: 'queued', cancellation: new AbortController() };
+            const job = { state: 'queued', cancellation: new AbortController(), finishedAt: null };
+            const jobNow = now();
             for (const [turnId, entry] of activeMediaJobs) {
-              if (entry.createdAt + mediaTtlMs <= now() || ['completed', 'failed', 'cancelled'].includes(entry.job.state) && activeMediaJobs.size >= 512) activeMediaJobs.delete(turnId);
+              const expired = entry.createdAt + mediaTtlMs <= jobNow;
+              const terminalExpired = TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)
+                && entry.job.finishedAt !== null
+                && entry.job.finishedAt !== undefined
+                && entry.job.finishedAt + terminalJobRetentionMs <= jobNow;
+              if (expired || terminalExpired) activeMediaJobs.delete(turnId);
             }
-            if (activeMediaJobs.size >= 512) throw new Error('media job capacity is full');
+            // A terminal job may be evicted early only when the registry is at
+            // capacity. Active jobs are never pruned to make room for new work.
+            if (activeMediaJobs.size >= 512) {
+              for (const [turnId, entry] of activeMediaJobs) {
+                if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) continue;
+                activeMediaJobs.delete(turnId);
+                if (activeMediaJobs.size < 512) break;
+              }
+            }
+            if ([...activeMediaJobs.values()].filter((entry) => !TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)).length >= 512) throw new Error('media job capacity is full');
             const createdAt = now();
             activeMediaJobs.set(result.turnId, { sessionId, identityRef: body.identityRef, job, createdAt });
             let timeout;
@@ -806,7 +849,11 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                 // A disconnected browser is also a job cancellation. Mark the
                 // record terminal so polling cannot report a stale "running"
                 // state until the periodic TTL sweep eventually removes it.
-                recordMediaJobOutcome({ job }, 'playback_interrupted');
+                recordMediaJobOutcome(activeMediaJobs.get(result.turnId), 'playback_interrupted', now());
+                if (!TERMINAL_MEDIA_JOB_STATES.has(job.state)) {
+                  job.state = 'cancelled';
+                  job.finishedAt = now();
+                }
                 turn.providerStatus = 'failed';
                 turn.mediaStatus = 'interrupted';
                 turn.failureCategory = 'request_aborted';
@@ -819,7 +866,10 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
                 result.media = { status: 'unavailable', reason: 'provider_cancelled' };
                 return json(res, 200, result);
               }
-              if (!TERMINAL_MEDIA_JOB_STATES.has(job.state)) job.state = 'failed';
+              if (!TERMINAL_MEDIA_JOB_STATES.has(job.state)) {
+                job.state = 'failed';
+                job.finishedAt = now();
+              }
               turn.providerStatus = 'failed';
               turn.mediaStatus = 'failed';
               turn.failureCategory = error?.name === 'TimeoutError' ? 'provider_timeout' : 'provider_failure';
@@ -915,6 +965,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (entry.sessionId !== sessionId) continue;
         if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
           entry.job.state = 'cancelled';
+          entry.job.finishedAt = currentTime;
           entry.job.cancellation.abort(new DOMException('Session expired', 'AbortError'));
         }
         activeMediaJobs.delete(turnId);
@@ -922,9 +973,14 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     }
 
     for (const [turnId, entry] of activeMediaJobs) {
-      if (entry.createdAt + mediaTtlMs > currentTime) continue;
+      const mediaExpired = entry.createdAt + mediaTtlMs <= currentTime;
+      const terminalExpired = TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)
+        && entry.job.finishedAt != null
+        && entry.job.finishedAt + terminalJobRetentionMs <= currentTime;
+      if (!mediaExpired && !terminalExpired) continue;
       if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
         entry.job.state = 'cancelled';
+        entry.job.finishedAt = currentTime;
         entry.job.cancellation.abort(new DOMException('Media job expired', 'AbortError'));
       }
       activeMediaJobs.delete(turnId);

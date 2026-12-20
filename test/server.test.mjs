@@ -434,7 +434,7 @@ test('serves the responsive interface with a restrictive content policy', async 
   assert.match(scriptText, /approved corpus and server configuration must be verified/);
   assert.match(scriptText, /identityRef: requestedIdentity/);
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0 });
+  assert.deepEqual(health, { status: 'ok', service: 'investor-app', coreConfigured: true, coreReachability: 'not_checked', mediaProviderConfigured: false, mediaStore: 'in_memory', mediaStoreDurable: false, activeMediaJobs: 0, terminalMediaJobs: 0, mediaJobCapacity: 512, mediaJobRetentionMs: 300_000, terminalJobRetentionMs: 60_000 });
 });
 
 test('media provider stays disabled without explicit server gate', async (t) => {
@@ -1207,5 +1207,62 @@ test('client disconnect marks an active media job terminally cancelled', async (
   assert.equal((await status.json()).state, 'cancelled');
 
   const health = await (await fetch(`${app.origin}/api/health`)).json();
-  assert.equal(health.activeMediaJobs, 1); // Terminal jobs remain pollable until bounded pruning.
+  assert.equal(health.activeMediaJobs, 0);
+  assert.equal(health.terminalMediaJobs, 1); // The cancelled result remains pollable briefly.
+});
+
+
+test('terminal media jobs leave the active count and expire before the media TTL', async (t) => {
+  let time = Date.now();
+  const app = await setup(async () => Response.json({
+    ...coreReply,
+    trace: { run_id: 'terminal-job-retention-test' },
+  }), {
+    INVESTOR_MEDIA_ENABLED: 'true',
+    INVESTOR_MEDIA_TTL_MS: '10000',
+    INVESTOR_MEDIA_TERMINAL_RETENTION_MS: '1000',
+  }, {
+    now: () => time,
+    cleanupIntervalMs: 10,
+    enableMediaProvider: true,
+    mediaProvider: { async generate() {
+      return {
+        audio: { data: Buffer.from('TERMINAL RETENTION TEST audio'), mimeType: 'audio/wav' },
+        video: { data: Buffer.from('TERMINAL RETENTION TEST video'), mimeType: 'video/mp4' },
+      };
+    } },
+  });
+  t.after(app.close);
+
+  const { cookie } = await app.login();
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Synthetic terminal retention test' }),
+  });
+  const result = await query.json();
+  assert.equal(query.status, 200);
+  assert.equal(result.media.status, 'ready');
+
+  const completed = await fetch(`${app.origin}/api/media/jobs/${result.turnId}/event`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ turnId: result.turnId, outcome: 'playback_completed' }),
+  });
+  assert.equal(completed.status, 200);
+  assert.equal((await completed.json()).state, 'completed');
+
+  const beforeExpiry = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(beforeExpiry.activeMediaJobs, 0);
+  assert.equal(beforeExpiry.terminalMediaJobs, 1);
+  assert.equal(beforeExpiry.terminalJobRetentionMs, 1000);
+
+  time += 1001;
+  await new Promise((resolve) => setTimeout(resolve, 40));
+
+  const afterExpiry = await (await fetch(`${app.origin}/api/health`)).json();
+  assert.equal(afterExpiry.activeMediaJobs, 0);
+  assert.equal(afterExpiry.terminalMediaJobs, 0);
+  const status = await fetch(`${app.origin}/api/media/jobs/${result.turnId}`, { headers: { cookie } });
+  assert.equal(status.status, 404);
 });
