@@ -47,3 +47,21 @@ The browser transcript is cleared on logout or session expiry and is never writt
 Logout, expiry, and emergency shutdown abort in-flight queries, cancel session media jobs, remove protected media, and request Core to delete that session's MRM trace/vector/source-reference records and media-job metadata. Core maintains a bounded logout tombstone so a query finishing after logout cannot recreate the trace. Other sessions remain isolated. The Investor health endpoint exposes only the count of pending Core cleanup requests; when Core is unavailable, the retry queue holds opaque session IDs only.
 
 The persistent Core MRM JSONL and optional external telemetry are aggregate-only; they do not store query text, source identifiers, session identifiers or query vectors. No conversation transcript is persisted.
+
+## Cristian/FMT first-slice owner requirements — 21 December 2026
+
+The first accepted product slice is Cristian/FMT and text-first. Show the exact disclosure at entry and throughout the experience:
+
+> This is an AI representation of Cristian based on approved sources. It is not Cristian himself.
+
+For each answer, render the response category and show expandable source references beneath the answer, including source identifier, title/section where available, source version, language and validated source locators. Category B must distinguish established facts from what the approved evidence does not establish. Category C must provide a clear insufficiency explanation and must not invoke generation or media.
+
+Mobile target is responsive web only (no native app): iPhone Safari and Android Chrome, portrait-first; landscape/tablet are nice-to-have. Maintain readable contrast, scalable text and labeled controls.
+
+Voice direction is Spanish first, English second, natural Chilean Spanish target. The initial slice remains text-only; a real-time conversational avatar is a later target. No participant voice clone is created or uploaded by engineering.
+
+### Restricted real-source internal path
+
+Cristian has authorized a local/internal Investor journey for himself only, using only records in his forthcoming approval register, until P0 acceptance. The owner declared 38 approved records by count (28 BIO, 10 testimony); 21 remain pending and the rest are excluded. Exact IDs/register are not yet received.
+
+**This path is not implemented or enabled.** Current Investor/Core integration remains synthetic-only. Do not relax synthetic-source filters or expose source records until the exact register, hashes, versions, locators and source mapping are reconciled and a verifiable owner-only authentication/authorization boundary is implemented and tested. The existing shared access code does not itself prove that the operator is Cristian. All other integration tests remain synthetic.
