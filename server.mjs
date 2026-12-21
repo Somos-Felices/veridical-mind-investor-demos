@@ -641,7 +641,13 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!isLoopbackAddress(req.socket.remoteAddress)) {
           throw new HttpError(403, 'fmt_owner_local_only', 'Cristian owner access is available only from this local machine.');
         }
-        if (!fmtOwnerEnabled || Buffer.byteLength(fmtOwnerAccessCode) < 32 || Buffer.byteLength(fmtOwnerSecret) < 32) {
+        if (
+          !fmtOwnerEnabled
+          || Buffer.byteLength(fmtOwnerAccessCode) < 32
+          || Buffer.byteLength(fmtOwnerSecret) < 32
+          || constantTimeEqual(fmtOwnerAccessCode, accessCode)
+          || constantTimeEqual(fmtOwnerSecret, secret)
+        ) {
           throw new HttpError(503, 'fmt_owner_not_configured', 'The local owner-only access boundary is not configured.');
         }
         if (!secret || !readSessionId(req, secret, sessions, now())) {
