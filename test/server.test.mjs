@@ -244,6 +244,20 @@ test('K/D/M identities remain blocked even when the deployment allowlist marks t
   assert.equal(called, 0);
 });
 
+test('other identities stay frozen until Cristian/FMT first-slice acceptance', async (t) => {
+  const app = await setup(async () => Response.json(coreReply), {
+    INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann,demian_muller,marcela_thais',
+    FMT_FIRST_SLICE_ACCEPTED: 'false',
+  });
+  t.after(app.close);
+  const { response } = await app.login();
+  const session = await response.json();
+  for (const identityRef of ['karen_neumann', 'demian_muller', 'marcela_thais']) {
+    const readiness = session.identities.find((item) => item.identityRef === identityRef);
+    assert.notEqual(readiness.readiness, 'operational');
+  }
+});
+
 test('participant consent scopes are enforced before media-provider invocation', async (t) => {
   const secret = 'synthetic-test-secret-with-more-than-32-bytes';
   const entries = [{
@@ -271,6 +285,7 @@ test('participant consent scopes are enforced before media-provider invocation',
     async () => Response.json(coreReply),
     {
       INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann',
+      FMT_FIRST_SLICE_ACCEPTED: 'true',
       INVESTOR_MEDIA_ENABLED: 'true',
       VM_PARTICIPANT_CONSENT_REGISTRY_PATH: registryPath,
       VM_PARTICIPANT_CONSENT_HMAC_KEY: secret,
