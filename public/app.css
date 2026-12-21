@@ -10,3 +10,4 @@
 .source-metadata,.source-locator{display:block;font-size:9px;line-height:1.5;color:#777a72;overflow-wrap:anywhere}
 @media(max-width:780px){.ai-disclosure{font-size:13px}.persona-tabs{flex-wrap:wrap}.persona-tab{width:50%;min-width:0}.source-item{font-size:11px}.source-metadata,.source-locator{font-size:10px}}
 @media(max-width:470px){.ai-disclosure{font-size:12px;padding:10px}.persona-tab{min-height:64px}.source-item{font-size:10px}.source-metadata,.source-locator{font-size:9px}}
+:focus-visible{outline:2px solid var(--green);outline-offset:3px;border-radius:2px}
