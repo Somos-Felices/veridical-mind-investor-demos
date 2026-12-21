@@ -15,6 +15,7 @@ const IDENTITY_READINESS = Object.freeze({
 });
 const AVATAR_IDENTITIES = new Set(Object.keys(IDENTITY_READINESS));
 const COOKIE = 'vm_demo_session';
+const FMT_OWNER_COOKIE = 'vm_fmt_owner_session';
 const LIMIT_WINDOW_MS = 60_000;
 const REQUEST_LIMIT = 24;
 const DEFAULT_SESSION_ATTEMPT_LIMIT = 5;
@@ -90,8 +91,8 @@ function createSession(secret, now = Date.now(), ttlMs = DEFAULT_SESSION_TTL_MS)
   return { id, expiresAt, token: `${payload}.${sign(payload, secret)}` };
 }
 
-function readSessionId(req, secret, sessions, now = Date.now()) {
-  const raw = req.headers.cookie?.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+function readSessionId(req, secret, sessions, now = Date.now(), cookieName = COOKIE) {
+  const raw = req.headers.cookie?.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
   if (!raw) return null;
   const [payload, signature, extra] = raw.split('.');
   if (!payload || !signature || extra || !constantTimeEqual(signature, sign(payload, secret))) return null;
@@ -117,7 +118,7 @@ function positiveInteger(value, fallback, minimum, maximum) {
   return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
-function getIdentityReadiness(config) {
+function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
   const configured = (config.INVESTOR_VERIFIED_IDENTITIES || '')
     .split(',')
     .map((identity) => identity.trim())
@@ -133,14 +134,30 @@ function getIdentityReadiness(config) {
       'Avatar readiness configuration is invalid.',
     );
   }
+  const fmtScopeReady = String(config.FMT_OWNER_SOURCE_SCOPE_READY || '').toLowerCase() === 'true'
+    && typeof config.FMT_OWNER_SOURCE_SCOPE_ID === 'string'
+    && config.FMT_OWNER_SOURCE_SCOPE_ID.trim().length > 0
+    && String(config.FMT_OWNER_CORE_SCOPE_VERIFIED || '').toLowerCase() === 'true';
   return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => {
     const consented = !RESTRICTED_PARTICIPANTS.has(identityRef)
       || participantConsentAuthorized(config, identityRef, ['retrieval', 'ai_processing']);
+    const ownerBoundarySatisfied = identityRef !== 'cristian'
+      || (fmtOwnerAuthorized
+        && String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true'
+        && fmtScopeReady);
     return {
       identityRef,
-      readiness: verified.has(identityRef) && consented ? 'operational' : defaultReadiness,
+      readiness: verified.has(identityRef) && consented && ownerBoundarySatisfied
+        ? 'operational'
+        : defaultReadiness,
     };
   });
+}
+
+function isLoopbackAddress(address) {
+  if (typeof address !== 'string') return false;
+  const normalized = address.toLowerCase().replace(/^::ffff:/, '');
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(normalized);
 }
 
 export function createRateLimiter({
