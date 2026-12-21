@@ -1540,6 +1540,8 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   const disclosure = 'This is an AI representation of Cristian based on approved sources. It is not Cristian himself.';
   assert.equal(html.split(disclosure).length - 1, 2);
   assert.match(html, /name="viewport"/);
+  assert.match(html, /id="fmt-owner-access-code"/);
+  assert.match(html, /local machine only/);
 
   const cssResponse = await fetch(`${app.origin}/app.css`);
   const css = await cssResponse.text();
@@ -1555,6 +1557,7 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   assert.match(appSource, /EVIDENCIA PARCIAL/);
   assert.match(appSource, /EVIDENCIA INSUFICIENTE/);
   assert.match(appSource, /Ver referencias de las fuentes/);
+  assert.match(appSource, /api\\/fmt-owner\\/session/);
 });
 
 
