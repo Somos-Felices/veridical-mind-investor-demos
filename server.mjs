@@ -541,6 +541,17 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const maxActiveSessions = positiveInteger(config.INVESTOR_MAX_ACTIVE_SESSIONS, DEFAULT_MAX_ACTIVE_SESSIONS, 1, 10_000);
   const sessionTtlMs = positiveInteger(config.INVESTOR_SESSION_TTL_MS, DEFAULT_SESSION_TTL_MS, MIN_SESSION_TTL_MS, MAX_SESSION_TTL_MS);
   const allowSessionAttempt = createRateLimiter({ limit: sessionAttemptLimit, windowMs: sessionWindowMs, now });
+  const fmtOwnerSessionAttemptLimit = positiveInteger(
+    config.FMT_OWNER_SESSION_RATE_LIMIT, DEFAULT_SESSION_ATTEMPT_LIMIT, 1, 100,
+  );
+  const fmtOwnerSessionWindowMs = positiveInteger(
+    config.FMT_OWNER_SESSION_RATE_WINDOW_MS, DEFAULT_SESSION_WINDOW_MS, 1_000, 24 * 60 * 60_000,
+  );
+  const allowFmtOwnerSessionAttempt = createRateLimiter({
+    limit: fmtOwnerSessionAttemptLimit,
+    windowMs: fmtOwnerSessionWindowMs,
+    now,
+  });
   const allowQuery = createRateLimiter({ limit: REQUEST_LIMIT, windowMs: LIMIT_WINDOW_MS, now });
   async function reportCoreMediaMetrics(turn) {
     if (!turn.runId || !coreUrl || !coreKey) return;
@@ -653,7 +664,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!secret || !readSessionId(req, secret, sessions, now())) {
           throw new HttpError(401, 'session_required', 'Enter the internal demo code before owner verification.');
         }
-        if (!allowSessionAttempt(req.socket.remoteAddress || 'unknown')) {
+        if (!allowFmtOwnerSessionAttempt(req.socket.remoteAddress || 'unknown')) {
           throw new HttpError(429, 'rate_limited', 'Too many owner sign-in attempts. Please wait before trying again.');
         }
         const body = await bodyJson(req);
