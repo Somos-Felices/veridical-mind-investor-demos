@@ -41,15 +41,28 @@ async function setup(fetchImpl = async () => Response.json(coreReply), configOve
     if (!res.ok || !demoCookie || !serverConfig.FMT_OWNER_ACCESS_CODE) {
       return { response: res, cookie: demoCookie || '' };
     }
+    const demoPayload = await res.json();
     const ownerResponse = await fetch(`${origin}/api/fmt-owner/session`, {
       method: 'POST',
       headers: { cookie: demoCookie, 'content-type': 'application/json' },
       body: JSON.stringify({ ownerAccessCode: serverConfig.FMT_OWNER_ACCESS_CODE }),
     });
-    if (!ownerResponse.ok) return { response: res, cookie: demoCookie };
+    if (!ownerResponse.ok) {
+      return {
+        response: { status: res.status, headers: res.headers, json: async () => demoPayload },
+        cookie: demoCookie,
+      };
+    }
+    const ownerPayload = await ownerResponse.json();
     const ownerCookie = ownerResponse.headers.get('set-cookie')?.split(';')[0];
     return {
-      response: ownerResponse,
+      // Keep the ordinary app-session expiry in the test response; owner expiry is
+      // independently bounded and the real browser schedules the earlier of both.
+      response: {
+        status: res.status,
+        headers: res.headers,
+        json: async () => ({ ...demoPayload, identities: ownerPayload.identities }),
+      },
       cookie: [demoCookie, ownerCookie].filter(Boolean).join('; '),
     };
   };
