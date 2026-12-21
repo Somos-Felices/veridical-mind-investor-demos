@@ -26,6 +26,9 @@
         <form id="access-form">
           <label for="access-code">Investor access code</label>
           <div class="input-row"><input id="access-code" name="accessCode" type="password" autocomplete="current-password" required><button class="button button-dark" type="submit">Enter preview <span aria-hidden="true">↗</span></button></div>
+          <label for="fmt-owner-access-code" class="owner-code-label">Cristian owner-only code <span>(local machine only)</span></label>
+          <input id="fmt-owner-access-code" name="fmtOwnerAccessCode" type="password" autocomplete="off" aria-describedby="fmt-owner-access-note">
+          <p class="form-hint" id="fmt-owner-access-note">Separate owner verification. Real-source access remains locked until the exact approved source scope and Core enforcement are verified.</p>
           <p class="form-error" id="access-error" role="alert"></p>
         </form>
         <div class="access-foot"><span>Private by design</span><span>·</span><span>Sources you can inspect</span><span>·</span><span>Honest when evidence is limited</span></div>

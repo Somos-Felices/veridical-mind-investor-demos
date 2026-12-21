@@ -11,10 +11,17 @@ const config = {
   INVESTOR_SESSION_SECRET: 'test-secret-with-more-than-thirty-two-bytes',
   CORE_API_URL: 'http://core.test', INVESTOR_DEMO_API_KEY: 'server-only-test-token',
   INVESTOR_VERIFIED_IDENTITIES: 'cristian',
+  FMT_OWNER_ONLY_ENABLED: 'true',
+  FMT_OWNER_ACCESS_CODE: 'synthetic-owner-access-code-with-at-least-32-bytes',
+  FMT_OWNER_SESSION_SECRET: 'synthetic-owner-session-secret-with-more-than-32-bytes',
+  FMT_OWNER_SOURCE_SCOPE_READY: 'true',
+  FMT_OWNER_SOURCE_SCOPE_ID: 'synthetic-owner-scope-v1',
+  FMT_OWNER_CORE_SCOPE_VERIFIED: 'true',
 };
 const coreReply = {
   category: 'A', response: 'A source-grounded answer.', llm_invoked: true, icr: 0.8,
   evidence: [{ source_doc: 'approved-c01', source_locators: [{ locator_id: 'approved-loc-1', locator_type: 'paragraph', locator_value: 'paragraph-2', source_version: 'v1', excerpt_hash: 'private-hash' }], content: 'PRIVATE CHUNK', source_type: 'personal', metadata: { source_id: 'approved-c01', source_version: 'v1', title: 'Approved account', chapter_or_section: 'Chapter 2', sensitivity_level: 'private', provenance: 'secret provenance' } }],
+  owner_evaluation_scope_id: 'synthetic-owner-scope-v1',
   trace: { query_vector: [0.1, 0.2], private_diagnostic: 'not public' },
 };
 
@@ -25,11 +32,154 @@ async function setup(fetchImpl = async () => Response.json(coreReply), configOve
   const origin = `http://127.0.0.1:${server.address().port}`;
   const close = () => new Promise((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
   const login = async () => {
-    const res = await fetch(`${origin}/api/session`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ accessCode: config.INVESTOR_DEMO_ACCESS_CODE }) });
-    return { response: res, cookie: res.headers.get('set-cookie').split(';')[0] };
+    const res = await fetch(`${origin}/api/session`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accessCode: serverConfig.INVESTOR_DEMO_ACCESS_CODE }),
+    });
+    const demoCookie = res.headers.get('set-cookie')?.split(';')[0];
+    if (!res.ok || !demoCookie || !serverConfig.FMT_OWNER_ACCESS_CODE) {
+      return { response: res, cookie: demoCookie || '' };
+    }
+    const demoPayload = await res.json();
+    const ownerResponse = await fetch(`${origin}/api/fmt-owner/session`, {
+      method: 'POST',
+      headers: { cookie: demoCookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ ownerAccessCode: serverConfig.FMT_OWNER_ACCESS_CODE }),
+    });
+    if (!ownerResponse.ok) {
+      return {
+        response: { status: res.status, headers: res.headers, json: async () => demoPayload },
+        cookie: demoCookie,
+      };
+    }
+    const ownerPayload = await ownerResponse.json();
+    const ownerCookie = ownerResponse.headers.get('set-cookie')?.split(';')[0];
+    return {
+      // Keep the ordinary app-session expiry in the test response; owner expiry is
+      // independently bounded and the real browser schedules the earlier of both.
+      response: {
+        status: res.status,
+        headers: res.headers,
+        json: async () => ({ ...demoPayload, identities: ownerPayload.identities }),
+      },
+      cookie: [demoCookie, ownerCookie].filter(Boolean).join('; '),
+    };
   };
   return { origin, close, login, config: serverConfig };
 }
+
+test('shared investor access alone cannot query Cristian', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); });
+  t.after(app.close);
+  const session = await fetch(`${app.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: app.config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  const res = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Private owner-only question?' }),
+  });
+  assert.equal(res.status, 403);
+  assert.equal((await res.json()).error.code, 'fmt_owner_session_required');
+  assert.equal(called, 0);
+});
+
+test('Cristian remains unavailable until both owner scope readiness gates are explicitly verified', async (t) => {
+  let called = 0;
+  const app = await setup(async () => { called++; return Response.json(coreReply); }, {
+    FMT_OWNER_SOURCE_SCOPE_READY: 'false',
+    FMT_OWNER_CORE_SCOPE_VERIFIED: 'false',
+  });
+  t.after(app.close);
+  const { response, cookie } = await app.login();
+  const session = await response.json();
+  assert.equal(session.identities[0].readiness, 'development_target');
+  const res = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Query before source scope verification?' }),
+  });
+  assert.equal(res.status, 503);
+  assert.equal((await res.json()).error.code, 'identity_not_ready');
+  assert.equal(called, 0);
+});
+
+test('owner-only authentication rejects incorrect and unconfigured local owner codes', async (t) => {
+  const app = await setup();
+  t.after(app.close);
+  const session = await fetch(`${app.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: app.config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  const cookie = session.headers.get('set-cookie').split(';')[0];
+  const wrong = await fetch(`${app.origin}/api/fmt-owner/session`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerAccessCode: 'wrong' }),
+  });
+  assert.equal(wrong.status, 401);
+  assert.equal((await wrong.json()).error.code, 'invalid_fmt_owner_code');
+
+  const disabled = await setup(undefined, { FMT_OWNER_ONLY_ENABLED: 'false' });
+  t.after(disabled.close);
+  const base = await fetch(`${disabled.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: disabled.config.INVESTOR_DEMO_ACCESS_CODE }),
+  });
+  const disabledCookie = base.headers.get('set-cookie').split(';')[0];
+  const denied = await fetch(`${disabled.origin}/api/fmt-owner/session`, {
+    method: 'POST',
+    headers: { cookie: disabledCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerAccessCode: disabled.config.FMT_OWNER_ACCESS_CODE }),
+  });
+  assert.equal(denied.status, 503);
+  assert.equal((await denied.json()).error.code, 'fmt_owner_not_configured');
+
+  const shared = 'same-long-test-credential-that-is-over-32-bytes';
+  const sameCredentials = await setup(undefined, {
+    INVESTOR_DEMO_ACCESS_CODE: shared,
+    INVESTOR_SESSION_SECRET: shared,
+    FMT_OWNER_ACCESS_CODE: shared,
+    FMT_OWNER_SESSION_SECRET: shared,
+  });
+  t.after(sameCredentials.close);
+  const ordinary = await fetch(`${sameCredentials.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: shared }),
+  });
+  const ordinaryCookie = ordinary.headers.get('set-cookie').split(';')[0];
+  const reused = await fetch(`${sameCredentials.origin}/api/fmt-owner/session`, {
+    method: 'POST',
+    headers: { cookie: ordinaryCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerAccessCode: shared }),
+  });
+  assert.equal(reused.status, 503);
+  assert.equal((await reused.json()).error.code, 'fmt_owner_not_configured');
+});
+
+test('Cristian query requires Core to echo the exact owner-evaluation scope ID', async (t) => {
+  const app = await setup(async () => {
+    const { owner_evaluation_scope_id, ...withoutScope } = coreReply;
+    return Response.json(withoutScope);
+  });
+  t.after(app.close);
+  const { cookie } = await app.login();
+  const res = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ identityRef: 'cristian', question: 'Verify owner scope enforcement.' }),
+  });
+  assert.equal(res.status, 502);
+  assert.equal((await res.json()).error.code, 'owner_scope_not_enforced');
+});
 
 test('proxies the selected Cristian identity through Core investor query, and filters public output', async (t) => {
   let captured;
@@ -129,6 +279,20 @@ test('K/D/M identities remain blocked even when the deployment allowlist marks t
   assert.equal(called, 0);
 });
 
+test('other identities stay frozen until Cristian/FMT first-slice acceptance', async (t) => {
+  const app = await setup(async () => Response.json(coreReply), {
+    INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann,demian_muller,marcela_thais',
+    FMT_FIRST_SLICE_ACCEPTED: 'false',
+  });
+  t.after(app.close);
+  const { response } = await app.login();
+  const session = await response.json();
+  for (const identityRef of ['karen_neumann', 'demian_muller', 'marcela_thais']) {
+    const readiness = session.identities.find((item) => item.identityRef === identityRef);
+    assert.notEqual(readiness.readiness, 'operational');
+  }
+});
+
 test('participant consent scopes are enforced before media-provider invocation', async (t) => {
   const secret = 'synthetic-test-secret-with-more-than-32-bytes';
   const entries = [{
@@ -156,6 +320,7 @@ test('participant consent scopes are enforced before media-provider invocation',
     async () => Response.json(coreReply),
     {
       INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann',
+      FMT_FIRST_SLICE_ACCEPTED: 'true',
       INVESTOR_MEDIA_ENABLED: 'true',
       VM_PARTICIPANT_CONSENT_REGISTRY_PATH: registryPath,
       VM_PARTICIPANT_CONSENT_HMAC_KEY: secret,
@@ -1410,6 +1575,8 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   const disclosure = 'This is an AI representation of Cristian based on approved sources. It is not Cristian himself.';
   assert.equal(html.split(disclosure).length - 1, 2);
   assert.match(html, /name="viewport"/);
+  assert.match(html, /id="fmt-owner-access-code"/);
+  assert.match(html, /local machine only/);
 
   const cssResponse = await fetch(`${app.origin}/app.css`);
   const css = await cssResponse.text();
@@ -1425,6 +1592,7 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   assert.match(appSource, /EVIDENCIA PARCIAL/);
   assert.match(appSource, /EVIDENCIA INSUFICIENTE/);
   assert.match(appSource, /Ver referencias de las fuentes/);
+  assert.ok(appSource.includes('/api/fmt-owner/session'));
 });
 
 

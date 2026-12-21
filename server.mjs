@@ -15,6 +15,7 @@ const IDENTITY_READINESS = Object.freeze({
 });
 const AVATAR_IDENTITIES = new Set(Object.keys(IDENTITY_READINESS));
 const COOKIE = 'vm_demo_session';
+const FMT_OWNER_COOKIE = 'vm_fmt_owner_session';
 const LIMIT_WINDOW_MS = 60_000;
 const REQUEST_LIMIT = 24;
 const DEFAULT_SESSION_ATTEMPT_LIMIT = 5;
@@ -90,8 +91,8 @@ function createSession(secret, now = Date.now(), ttlMs = DEFAULT_SESSION_TTL_MS)
   return { id, expiresAt, token: `${payload}.${sign(payload, secret)}` };
 }
 
-function readSessionId(req, secret, sessions, now = Date.now()) {
-  const raw = req.headers.cookie?.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+function readSessionId(req, secret, sessions, now = Date.now(), cookieName = COOKIE) {
+  const raw = req.headers.cookie?.split(';').map((x) => x.trim()).find((x) => x.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
   if (!raw) return null;
   const [payload, signature, extra] = raw.split('.');
   if (!payload || !signature || extra || !constantTimeEqual(signature, sign(payload, secret))) return null;
@@ -117,7 +118,7 @@ function positiveInteger(value, fallback, minimum, maximum) {
   return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
-function getIdentityReadiness(config) {
+function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
   const configured = (config.INVESTOR_VERIFIED_IDENTITIES || '')
     .split(',')
     .map((identity) => identity.trim())
@@ -133,14 +134,32 @@ function getIdentityReadiness(config) {
       'Avatar readiness configuration is invalid.',
     );
   }
+  const fmtScopeReady = String(config.FMT_OWNER_SOURCE_SCOPE_READY || '').toLowerCase() === 'true'
+    && typeof config.FMT_OWNER_SOURCE_SCOPE_ID === 'string'
+    && config.FMT_OWNER_SOURCE_SCOPE_ID.trim().length > 0
+    && String(config.FMT_OWNER_CORE_SCOPE_VERIFIED || '').toLowerCase() === 'true';
+  const fmtFirstSliceAccepted = String(config.FMT_FIRST_SLICE_ACCEPTED || '').toLowerCase() === 'true';
   return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => {
     const consented = !RESTRICTED_PARTICIPANTS.has(identityRef)
       || participantConsentAuthorized(config, identityRef, ['retrieval', 'ai_processing']);
+    const ownerBoundarySatisfied = identityRef === 'cristian'
+      ? fmtOwnerAuthorized
+        && String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true'
+        && fmtScopeReady
+      : fmtFirstSliceAccepted;
     return {
       identityRef,
-      readiness: verified.has(identityRef) && consented ? 'operational' : defaultReadiness,
+      readiness: verified.has(identityRef) && consented && ownerBoundarySatisfied
+        ? 'operational'
+        : defaultReadiness,
     };
   });
+}
+
+function isLoopbackAddress(address) {
+  if (typeof address !== 'string') return false;
+  const normalized = address.toLowerCase().replace(/^::ffff:/, '');
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
 }
 
 export function createRateLimiter({
@@ -386,6 +405,11 @@ function boundedMetric(value, max = 1_000_000) {
 export function createServer(config = process.env, fetchImpl = fetch, options = {}) {
   const secret = config.INVESTOR_SESSION_SECRET || '';
   const accessCode = config.INVESTOR_DEMO_ACCESS_CODE || '';
+  const fmtOwnerAccessCode = config.FMT_OWNER_ACCESS_CODE || '';
+  const fmtOwnerSecret = config.FMT_OWNER_SESSION_SECRET || '';
+  const fmtOwnerEnabled = String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true';
+  const fmtOwnerScopeId = typeof config.FMT_OWNER_SOURCE_SCOPE_ID === 'string'
+    ? config.FMT_OWNER_SOURCE_SCOPE_ID.trim() : '';
   const coreUrl = (config.CORE_API_URL || '').replace(/\/$/, '');
   const coreKey = config.INVESTOR_DEMO_API_KEY || '';
   // Core may execute a private local model. Give it more time than the default
@@ -398,9 +422,28 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   );
   const now = options.now || (() => Date.now());
   const sessions = new Map();
+  const fmtOwnerSessions = new Map();
   const pendingCoreSessionCleanup = new Set();
   const coreSessionCleanupInFlight = new Set();
   const activeMediaJobs = new Map();
+
+  const fmtOwnerSessionTtlMs = positiveInteger(
+    config.FMT_OWNER_SESSION_TTL_MS, 30 * 60_000, 5 * 60_000, 2 * 60 * 60_000,
+  );
+  function readFmtOwnerSessionId(req) {
+    return fmtOwnerSecret
+      ? readSessionId(req, fmtOwnerSecret, fmtOwnerSessions, now(), FMT_OWNER_COOKIE)
+      : null;
+  }
+  function requireFmtOwnerForIdentity(req, identityRef) {
+    if (identityRef === 'cristian' && !readFmtOwnerSessionId(req)) {
+      throw new HttpError(
+        403,
+        'fmt_owner_session_required',
+        'Cristian access requires the separate local owner-only session.',
+      );
+    }
+  }
 
   function cancelSessionRequests(sessionId, reason = 'Investor session ended') {
     const controllers = activeSessionRequests.get(sessionId);
@@ -479,6 +522,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         void notifyCoreSessionEnded(sessionId);
       }
       sessions.clear();
+      fmtOwnerSessions.clear();
       const currentTime = now();
       for (const entry of activeMediaJobs.values()) {
         if (!TERMINAL_MEDIA_JOB_STATES.has(entry.job.state)) {
@@ -497,6 +541,17 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
   const maxActiveSessions = positiveInteger(config.INVESTOR_MAX_ACTIVE_SESSIONS, DEFAULT_MAX_ACTIVE_SESSIONS, 1, 10_000);
   const sessionTtlMs = positiveInteger(config.INVESTOR_SESSION_TTL_MS, DEFAULT_SESSION_TTL_MS, MIN_SESSION_TTL_MS, MAX_SESSION_TTL_MS);
   const allowSessionAttempt = createRateLimiter({ limit: sessionAttemptLimit, windowMs: sessionWindowMs, now });
+  const fmtOwnerSessionAttemptLimit = positiveInteger(
+    config.FMT_OWNER_SESSION_RATE_LIMIT, DEFAULT_SESSION_ATTEMPT_LIMIT, 1, 100,
+  );
+  const fmtOwnerSessionWindowMs = positiveInteger(
+    config.FMT_OWNER_SESSION_RATE_WINDOW_MS, DEFAULT_SESSION_WINDOW_MS, 1_000, 24 * 60 * 60_000,
+  );
+  const allowFmtOwnerSessionAttempt = createRateLimiter({
+    limit: fmtOwnerSessionAttemptLimit,
+    windowMs: fmtOwnerSessionWindowMs,
+    now,
+  });
   const allowQuery = createRateLimiter({ limit: REQUEST_LIMIT, windowMs: LIMIT_WINDOW_MS, now });
   async function reportCoreMediaMetrics(turn) {
     if (!turn.runId || !coreUrl || !coreKey) return;
@@ -587,11 +642,69 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (sessions.size >= maxActiveSessions) {
           throw new HttpError(503, 'session_capacity_reached', 'The demo is at session capacity. Please try again later.');
         }
-        const identities = getIdentityReadiness(config);
+        const identities = getIdentityReadiness(config, false);
         const session = createSession(secret, currentTime, sessionTtlMs);
         sessions.set(session.id, session.expiresAt);
         const cookieMaxAgeSeconds = Math.floor(sessionTtlMs / 1_000);
         return json(res, 200, { ok: true, identities, expiresAt: session.expiresAt }, { 'set-cookie': `${COOKIE}=${session.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${cookieMaxAgeSeconds}${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/fmt-owner/session') {
+        if (!isLoopbackAddress(req.socket.remoteAddress)) {
+          throw new HttpError(403, 'fmt_owner_local_only', 'Cristian owner access is available only from this local machine.');
+        }
+        if (
+          !fmtOwnerEnabled
+          || Buffer.byteLength(fmtOwnerAccessCode) < 32
+          || Buffer.byteLength(fmtOwnerSecret) < 32
+          || constantTimeEqual(fmtOwnerAccessCode, accessCode)
+          || constantTimeEqual(fmtOwnerSecret, secret)
+        ) {
+          throw new HttpError(503, 'fmt_owner_not_configured', 'The local owner-only access boundary is not configured.');
+        }
+        if (!secret || !readSessionId(req, secret, sessions, now())) {
+          throw new HttpError(401, 'session_required', 'Enter the internal demo code before owner verification.');
+        }
+        if (!allowFmtOwnerSessionAttempt(req.socket.remoteAddress || 'unknown')) {
+          throw new HttpError(429, 'rate_limited', 'Too many owner sign-in attempts. Please wait before trying again.');
+        }
+        const body = await bodyJson(req);
+        if (!body || Object.keys(body).length !== 1 || typeof body.ownerAccessCode !== 'string') {
+          throw new HttpError(400, 'invalid_request', 'Enter the separate Cristian owner-only code.');
+        }
+        if (!constantTimeEqual(body.ownerAccessCode, fmtOwnerAccessCode)) {
+          throw new HttpError(401, 'invalid_fmt_owner_code', 'The Cristian owner-only code is not valid.');
+        }
+        const currentTime = now();
+        for (const [id, expiresAt] of fmtOwnerSessions) {
+          if (expiresAt <= currentTime) fmtOwnerSessions.delete(id);
+        }
+        if (fmtOwnerSessions.size >= maxActiveSessions) {
+          throw new HttpError(503, 'session_capacity_reached', 'The local owner session is at capacity.');
+        }
+        const ownerSession = createSession(fmtOwnerSecret, currentTime, fmtOwnerSessionTtlMs);
+        fmtOwnerSessions.set(ownerSession.id, ownerSession.expiresAt);
+        const cookieMaxAgeSeconds = Math.floor(fmtOwnerSessionTtlMs / 1_000);
+        return json(res, 200, {
+          ok: true,
+          identities: getIdentityReadiness(config, true),
+          expiresAt: ownerSession.expiresAt,
+          sourceScopeReady: Boolean(
+            fmtOwnerScopeId
+            && String(config.FMT_OWNER_SOURCE_SCOPE_READY || '').toLowerCase() === 'true'
+            && String(config.FMT_OWNER_CORE_SCOPE_VERIFIED || '').toLowerCase() === 'true'
+          ),
+        }, {
+          'set-cookie': `${FMT_OWNER_COOKIE}=${ownerSession.token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${cookieMaxAgeSeconds}${config.NODE_ENV === 'production' ? '; Secure' : ''}`,
+        });
+      }
+      if (req.method === 'POST' && url.pathname === '/api/fmt-owner/session/end') {
+        const ownerSessionId = readFmtOwnerSessionId(req);
+        if (ownerSessionId) fmtOwnerSessions.delete(ownerSessionId);
+        res.writeHead(204, {
+          'cache-control': 'no-store',
+          'set-cookie': `${FMT_OWNER_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}`,
+        });
+        return res.end();
       }
       if (req.method === 'POST' && url.pathname === '/api/session/end') {
         // Signed sessions are also tracked server-side so a copied cookie
@@ -607,7 +720,15 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
             await notifyCoreSessionEnded(id);
           }
         }
-        res.writeHead(204, { 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}` });
+        const ownerSessionId = readFmtOwnerSessionId(req);
+        if (ownerSessionId) fmtOwnerSessions.delete(ownerSessionId);
+        res.writeHead(204, {
+          'cache-control': 'no-store',
+          'set-cookie': [
+            `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}`,
+            `${FMT_OWNER_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${config.NODE_ENV === 'production' ? '; Secure' : ''}`,
+          ],
+        });
         return res.end();
       }
       if (req.method === 'POST' && url.pathname.startsWith('/api/media/jobs/') && url.pathname.endsWith('/cancel')) {
@@ -618,6 +739,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (['completed', 'failed', 'cancelled'].includes(entry.job.state)) throw new HttpError(409, 'job_terminal', 'Media job has already finished.');
         entry.job.cancellation.abort(new DOMException('Media job cancelled', 'AbortError'));
         entry.job.state = 'cancelled';
@@ -635,6 +757,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match || body?.turnId !== match[1] || !allowed.includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
             && !participantConsentAuthorized(config, entry.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -655,6 +778,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now()) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
         }
+        requireFmtOwnerForIdentity(req, item.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(item.identityRef)
             && !participantConsentAuthorized(config, item.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -685,6 +809,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!mediaMatch || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.turnId !== 'string' || !MEDIA_ACK_STAGES.has(body.stage) || boundedMetric(body.atMs, 1e9) === null) {
           throw new HttpError(400, 'invalid_acknowledgement', 'Playback acknowledgement is invalid.');
         }
+        requireFmtOwnerForIdentity(req, body.identityRef);
         const item = mediaStore.get(mediaMatch[1], now());
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now() || item.identityRef !== body.identityRef || item.turn.turnId !== body.turnId) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
@@ -737,6 +862,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
             && !participantConsentAuthorized(config, entry.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -771,7 +897,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!body || Object.keys(body).length !== 2 || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.question !== 'string' || !body.question.trim() || body.question.length > 4_000) {
           throw new HttpError(400, 'invalid_request', 'Choose a configured avatar and enter a question of up to 4,000 characters.');
         }
-        const identity = getIdentityReadiness(config).find((item) => item.identityRef === body.identityRef);
+        requireFmtOwnerForIdentity(req, body.identityRef);
+        const fmtOwnerAuthorized = body.identityRef === 'cristian' && Boolean(readFmtOwnerSessionId(req));
+        const identity = getIdentityReadiness(config, fmtOwnerAuthorized).find((item) => item.identityRef === body.identityRef);
         if (identity?.readiness !== 'operational') {
           throw new HttpError(503, 'identity_not_ready', 'This avatar is not available for queries yet.');
         }
@@ -779,7 +907,12 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         let upstream;
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
-            method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
+            method: 'POST', headers: {
+              authorization: `Bearer ${coreKey}`,
+              'content-type': 'application/json',
+              'x-request-id': requestId,
+              ...(body.identityRef === 'cristian' ? { 'x-vm-owner-scope-id': fmtOwnerScopeId } : {}),
+            },
             body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim(), session_id: sessionId }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
           });
         } catch (e) {
@@ -795,6 +928,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!upstream.ok) throw new HttpError(upstream.status === 429 ? 503 : 502, 'core_request_failed', 'The knowledge service could not answer right now. Try again.');
         let data;
         try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
+        if (body.identityRef === 'cristian' && data?.owner_evaluation_scope_id !== fmtOwnerScopeId) {
+          throw new HttpError(502, 'owner_scope_not_enforced', 'Core did not confirm the configured owner-only source scope.');
+        }
         if (emergencyShutdownActive()) {
           throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
         }
@@ -1095,6 +1231,10 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       mediaStore.prune(currentTime);
     } catch {
       // The store remains fail-closed on reads; the next sweep retries cleanup.
+    }
+
+    for (const [ownerSessionId, expiresAt] of fmtOwnerSessions) {
+      if (expiresAt <= currentTime) fmtOwnerSessions.delete(ownerSessionId);
     }
 
     for (const [sessionId, expiresAt] of sessions) {

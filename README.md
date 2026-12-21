@@ -18,7 +18,7 @@ Run `npm run smoke:e2e` for an explicit local end-to-end check. It reads `.env` 
 ## What is implemented
 
 - Access-code entry with a one-hour default signed, HttpOnly, SameSite session cookie (configurable from five minutes to two hours). The browser clears the visible transcript and unsent question on logout or session expiry; raw conversation history is not persisted in browser storage.
-- Four labelled identities with explicit server-provided readiness states; unverified identities cannot be queried.
+- Four labelled identities with explicit server-provided readiness states; unverified or not-yet-released identities cannot be queried.
 - Switching identities clears the visible conversation and interrupts existing avatar playback.
 - Strict question request validation, server-side rate limiting, configurable Core upstream timeout for local inference, safe error handling, and filtered evidence references.
 - Text answers and source references from the core. The current project has no approved personal media or avatar-rendering integration.
@@ -64,4 +64,15 @@ Voice direction is Spanish first, English second, natural Chilean Spanish target
 
 Cristian has authorized a local/internal Investor journey for himself only, using only records in his forthcoming approval register, until P0 acceptance. The owner declared 38 approved records by count (28 BIO, 10 testimony); 21 remain pending and the rest are excluded. Exact IDs/register are not yet received.
 
-**This path is not implemented or enabled.** Current Investor/Core integration remains synthetic-only. Do not relax synthetic-source filters or expose source records until the exact register, hashes, versions, locators and source mapping are reconciled and a verifiable owner-only authentication/authorization boundary is implemented and tested. The existing shared access code does not itself prove that the operator is Cristian. All other integration tests remain synthetic.
+**The owner-only authentication boundary is now implemented in code but remains disabled for real-source use.** The separate Investor route cannot unlock a query until the exact register, source hashes, versions, locators, Qdrant mapping and Core scope-enforcement flags are reconciled and verified. Core's dedicated route is independently loopback-only, validates the exact scope and local Qdrant markers, and rejects hosted generation. The existing shared access code alone never proves that the operator is Cristian. All other integration tests remain synthetic.
+
+
+## Cristian/FMT local owner-only boundary
+
+A separate, fail-closed owner-only sign-in path is implemented for the text-first Cristian/FMT slice. It requires the ordinary internal demo session plus a second, independently configured owner code, a distinct short-lived HttpOnly/SameSite cookie, and a loopback request. The shared demo access code alone never authorizes a Cristian query.
+
+The Core owner query route is separate from the synthetic-only generic Investor/Core route. It requires the server-to-server bearer key, exact owner scope ID, loopback client, the exact owner-approved manifest and point mappings, purpose-bound local Qdrant markers, live source-version/locator checks and a ready local Ollama provider. The response must echo the same scope ID; otherwise Investor denies it. The first slice is text-only, and the route never invokes media adapters. Details: [Core FMT local owner-only route runbook](https://github.com/Somos-Felices/veridical-mind-core/blob/main/docs/FMT_LOCAL_OWNER_ONLY_ROUTE.md).
+
+All FMT owner variables in `.env.example` remain blank/false. Do not enable them from the announced 38-record count alone. The exact register, locator/version mapping and local preflight must be delivered/verified first. No actual private-source request has been run by this code change.
+
+Karen, Demian and Marcela are hard-gated until `FMT_FIRST_SLICE_ACCEPTED=true` and their own separate identity verification and signed consent scopes are present. Keep that flag false until Cristian's first slice is accepted. This is an internal/local owner gate, not an external-beta account system; the managed OIDC/MFA/durable authorization architecture remains unimplemented and no provider/purchase is selected.
