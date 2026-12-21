@@ -55,13 +55,43 @@ function addMessage(role, text, sources = [], insufficient = false, result = nul
   else {
     wrap.className = 'answer-wrap';
     const label = document.createElement('div'); label.className = 'answer-label'; label.textContent = 'GROUNDED KNOWLEDGE · TEXT RESPONSE'; wrap.append(label);
+    if (result?.category && ['A', 'B', 'C'].includes(result.category)) {
+      const badge = document.createElement('span');
+      badge.className = `category-badge category-${result.category.toLowerCase()}`;
+      badge.textContent = result.category === 'A' ? 'A · SUPPORTED' : result.category === 'B' ? 'B · PARTIALLY SUPPORTED' : 'C · ABSTAINED';
+      wrap.append(badge);
+    }
     const body = document.createElement('div'); body.className = 'message'; body.textContent = text; wrap.append(body);
-    if (insufficient) { const note = document.createElement('div'); note.className = 'insufficient-note'; note.textContent = 'INSUFFICIENT EVIDENCE · This answer is limited to the available sources.'; wrap.append(note); }
+    if (result?.category === 'B') {
+      const note = document.createElement('div'); note.className = 'partial-note';
+      note.textContent = 'PARTIAL EVIDENCE · Only supported facts should be stated as established; missing facts must remain explicitly unestablished.';
+      wrap.append(note);
+    }
+    if (insufficient || result?.category === 'C') {
+      const note = document.createElement('div'); note.className = 'insufficient-note';
+      note.textContent = 'INSUFFICIENT EVIDENCE · No answer generation was authorized. The available approved sources do not establish the requested information.';
+      wrap.append(note);
+    }
     if (sources.length) {
       const details = document.createElement('details'); details.className = 'evidence';
-      const summary = document.createElement('summary'); summary.textContent = `View sources (${sources.length})`; details.append(summary);
+      const summary = document.createElement('summary'); summary.textContent = `View source references (${sources.length})`; details.append(summary);
       const list = document.createElement('div'); list.className = 'source-list';
-      for (const source of sources) { const row = document.createElement('div'); row.className = 'source-item'; const labelText = [source.title, source.section].filter(Boolean).join(' · ') || source.source; row.textContent = labelText; list.append(row); }
+      for (const source of sources) {
+        const row = document.createElement('article'); row.className = 'source-item';
+        const title = document.createElement('strong');
+        title.textContent = [source.source || 'Source reference', source.title, source.section].filter(Boolean).join(' · ');
+        row.append(title);
+        const metadata = [source.version ? `Version: ${source.version}` : '', source.language ? `Language: ${source.language}` : ''].filter(Boolean);
+        if (metadata.length) {
+          const meta = document.createElement('span'); meta.className = 'source-metadata'; meta.textContent = metadata.join(' · '); row.append(meta);
+        }
+        for (const locator of Array.isArray(source.locators) ? source.locators : []) {
+          const locatorText = document.createElement('span'); locatorText.className = 'source-locator';
+          locatorText.textContent = [locator.type, locator.value].filter(Boolean).join(': ');
+          row.append(locatorText);
+        }
+        list.append(row);
+      }
       details.append(list); wrap.append(details);
     }
     if (result?.category === 'C' || result?.llmInvoked !== true) void stopAvatarPlayback();
