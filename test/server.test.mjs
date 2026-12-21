@@ -1417,6 +1417,14 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   assert.match(css, /@media\(max-width:780px\)/);
   assert.match(css, /@media\(max-width:470px\)/);
   assert.match(css, /focus-visible/);
+
+  const appResponse = await fetch(`${app.origin}/app.js`);
+  const appSource = await appResponse.text();
+  assert.equal(appResponse.status, 200);
+  assert.match(appSource, /function isSpanishQuestion/);
+  assert.match(appSource, /EVIDENCIA PARCIAL/);
+  assert.match(appSource, /EVIDENCIA INSUFICIENTE/);
+  assert.match(appSource, /Ver referencias de las fuentes/);
 });
 
 
