@@ -138,13 +138,15 @@ function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
     && typeof config.FMT_OWNER_SOURCE_SCOPE_ID === 'string'
     && config.FMT_OWNER_SOURCE_SCOPE_ID.trim().length > 0
     && String(config.FMT_OWNER_CORE_SCOPE_VERIFIED || '').toLowerCase() === 'true';
+  const fmtFirstSliceAccepted = String(config.FMT_FIRST_SLICE_ACCEPTED || '').toLowerCase() === 'true';
   return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => {
     const consented = !RESTRICTED_PARTICIPANTS.has(identityRef)
       || participantConsentAuthorized(config, identityRef, ['retrieval', 'ai_processing']);
-    const ownerBoundarySatisfied = identityRef !== 'cristian'
-      || (fmtOwnerAuthorized
+    const ownerBoundarySatisfied = identityRef === 'cristian'
+      ? fmtOwnerAuthorized
         && String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true'
-        && fmtScopeReady);
+        && fmtScopeReady
+      : fmtFirstSliceAccepted;
     return {
       identityRef,
       readiness: verified.has(identityRef) && consented && ownerBoundarySatisfied
