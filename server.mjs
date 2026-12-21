@@ -157,7 +157,7 @@ function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
 function isLoopbackAddress(address) {
   if (typeof address !== 'string') return false;
   const normalized = address.toLowerCase().replace(/^::ffff:/, '');
-  return normalized === '::1' || normalized === '127.0.0.1' || /^127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}$/.test(normalized);
+  return normalized === '::1' || normalized === '127.0.0.1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
 }
 
 export function createRateLimiter({
