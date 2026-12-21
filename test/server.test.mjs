@@ -1394,6 +1394,29 @@ test('browser transcript remains memory-only and is cleared on session terminati
   assert.match(source, /void endSession\('Your session expired/);
   assert.match(source, /activeQueryController\?\.abort\(\)/);
   assert.match(source, /showWelcome\(\)/);
+  assert.match(source, /category-badge/);
+  assert.match(source, /result\?\.category === 'B'/);
+  assert.match(source, /source\.locators/);
+  assert.match(source, /locator\.value/);
+});
+
+test('FMT AI disclosure appears on entry and throughout the experience; mobile support is responsive web', async (t) => {
+  const app = await setup();
+  t.after(app.close);
+
+  const htmlResponse = await fetch(`${app.origin}/`);
+  const html = await htmlResponse.text();
+  assert.equal(htmlResponse.status, 200);
+  const disclosure = 'This is an AI representation of Cristian based on approved sources. It is not Cristian himself.';
+  assert.equal(html.split(disclosure).length - 1, 2);
+  assert.match(html, /name="viewport"/);
+
+  const cssResponse = await fetch(`${app.origin}/app.css`);
+  const css = await cssResponse.text();
+  assert.equal(cssResponse.status, 200);
+  assert.match(css, /@media\(max-width:780px\)/);
+  assert.match(css, /@media\(max-width:470px\)/);
+  assert.match(css, /focus-visible/);
 });
 
 
