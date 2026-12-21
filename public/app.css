@@ -11,3 +11,5 @@
 @media(max-width:780px){.ai-disclosure{font-size:13px}.persona-tabs{flex-wrap:wrap}.persona-tab{width:50%;min-width:0}.source-item{font-size:11px}.source-metadata,.source-locator{font-size:10px}}
 @media(max-width:470px){.ai-disclosure{font-size:12px;padding:10px}.persona-tab{min-height:64px}.source-item{font-size:10px}.source-metadata,.source-locator{font-size:9px}}
 :focus-visible{outline:2px solid var(--green);outline-offset:3px;border-radius:2px}
+
+#fmt-owner-access-code{width:100%;max-width:460px;border:1px solid #d5d5cb;background:#fbfaf6;border-radius:3px;height:46px;padding:0 14px;outline:none;margin:0 0 8px}#fmt-owner-access-code:focus{border-color:var(--green);box-shadow:0 0 0 2px #42675420}.owner-code-label{margin-top:20px}.owner-code-label span{color:var(--muted);font-size:10px}.form-hint{color:var(--muted);font-size:10px;line-height:1.5;max-width:460px;margin:0 0 8px}.access-card form label{line-height:1.45}
