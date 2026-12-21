@@ -64,7 +64,7 @@ Voice direction is Spanish first, English second, natural Chilean Spanish target
 
 Cristian has authorized a local/internal Investor journey for himself only, using only records in his forthcoming approval register, until P0 acceptance. The owner declared 38 approved records by count (28 BIO, 10 testimony); 21 remain pending and the rest are excluded. Exact IDs/register are not yet received.
 
-**This path is not implemented or enabled.** Current Investor/Core integration remains synthetic-only. Do not relax synthetic-source filters or expose source records until the exact register, hashes, versions, locators and source mapping are reconciled and a verifiable owner-only authentication/authorization boundary is implemented and tested. The existing shared access code does not itself prove that the operator is Cristian. All other integration tests remain synthetic.
+**The owner-only authentication boundary is now implemented in code but remains disabled for real-source use.** The separate Investor route cannot unlock a query until the exact register, source hashes, versions, locators, Qdrant mapping and Core scope-enforcement flags are reconciled and verified. Core's dedicated route is independently loopback-only, validates the exact scope and local Qdrant markers, and rejects hosted generation. The existing shared access code alone never proves that the operator is Cristian. All other integration tests remain synthetic.
 
 
 ## Cristian/FMT local owner-only boundary
