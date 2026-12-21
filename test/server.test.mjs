@@ -1579,7 +1579,7 @@ test('FMT AI disclosure appears on entry and throughout the experience; mobile s
   assert.match(appSource, /EVIDENCIA PARCIAL/);
   assert.match(appSource, /EVIDENCIA INSUFICIENTE/);
   assert.match(appSource, /Ver referencias de las fuentes/);
-  assert.match(appSource, /api\\/fmt-owner\\/session/);
+  assert.ok(appSource.includes('/api/fmt-owner/session'));
 });
 
 
