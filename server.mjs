@@ -720,6 +720,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (['completed', 'failed', 'cancelled'].includes(entry.job.state)) throw new HttpError(409, 'job_terminal', 'Media job has already finished.');
         entry.job.cancellation.abort(new DOMException('Media job cancelled', 'AbortError'));
         entry.job.state = 'cancelled';
@@ -737,6 +738,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match || body?.turnId !== match[1] || !allowed.includes(body?.outcome)) throw new HttpError(400, 'invalid_job_event', 'Media job event is invalid.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
             && !participantConsentAuthorized(config, entry.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -757,6 +759,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now()) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
         }
+        requireFmtOwnerForIdentity(req, item.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(item.identityRef)
             && !participantConsentAuthorized(config, item.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -787,6 +790,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!mediaMatch || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.turnId !== 'string' || !MEDIA_ACK_STAGES.has(body.stage) || boundedMetric(body.atMs, 1e9) === null) {
           throw new HttpError(400, 'invalid_acknowledgement', 'Playback acknowledgement is invalid.');
         }
+        requireFmtOwnerForIdentity(req, body.identityRef);
         const item = mediaStore.get(mediaMatch[1], now());
         if (!item || item.sessionId !== sessionId || item.expiresAt <= now() || item.identityRef !== body.identityRef || item.turn.turnId !== body.turnId) {
           throw new HttpError(404, 'media_not_found', 'Media is unavailable.');
@@ -839,6 +843,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!match) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
         const entry = activeMediaJobs.get(match[1]);
         if (!entry || entry.sessionId !== sessionId) throw new HttpError(404, 'job_not_found', 'Media job is unavailable.');
+        requireFmtOwnerForIdentity(req, entry.identityRef);
         if (RESTRICTED_PARTICIPANTS.has(entry.identityRef)
             && !participantConsentAuthorized(config, entry.identityRef, [
               'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
@@ -873,7 +878,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!body || Object.keys(body).length !== 2 || !AVATAR_IDENTITIES.has(body.identityRef) || typeof body.question !== 'string' || !body.question.trim() || body.question.length > 4_000) {
           throw new HttpError(400, 'invalid_request', 'Choose a configured avatar and enter a question of up to 4,000 characters.');
         }
-        const identity = getIdentityReadiness(config).find((item) => item.identityRef === body.identityRef);
+        requireFmtOwnerForIdentity(req, body.identityRef);
+        const fmtOwnerAuthorized = body.identityRef === 'cristian' && Boolean(readFmtOwnerSessionId(req));
+        const identity = getIdentityReadiness(config, fmtOwnerAuthorized).find((item) => item.identityRef === body.identityRef);
         if (identity?.readiness !== 'operational') {
           throw new HttpError(503, 'identity_not_ready', 'This avatar is not available for queries yet.');
         }
@@ -881,7 +888,12 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         let upstream;
         try {
           upstream = await fetchImpl(`${coreUrl}/investor-demo/query`, {
-            method: 'POST', headers: { authorization: `Bearer ${coreKey}`, 'content-type': 'application/json', 'x-request-id': requestId },
+            method: 'POST', headers: {
+              authorization: `Bearer ${coreKey}`,
+              'content-type': 'application/json',
+              'x-request-id': requestId,
+              ...(body.identityRef === 'cristian' ? { 'x-vm-owner-scope-id': fmtOwnerScopeId } : {}),
+            },
             body: JSON.stringify({ demo_id: body.identityRef, query: body.question.trim(), session_id: sessionId }), signal: AbortSignal.any([AbortSignal.timeout(coreQueryTimeoutMs), requestAbort.signal, shutdownController.signal]),
           });
         } catch (e) {
@@ -897,6 +909,9 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!upstream.ok) throw new HttpError(upstream.status === 429 ? 503 : 502, 'core_request_failed', 'The knowledge service could not answer right now. Try again.');
         let data;
         try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
+        if (body.identityRef === 'cristian' && data?.owner_evaluation_scope_id !== fmtOwnerScopeId) {
+          throw new HttpError(502, 'owner_scope_not_enforced', 'Core did not confirm the configured owner-only source scope.');
+        }
         if (emergencyShutdownActive()) {
           throw new HttpError(503, 'emergency_shutdown', 'This investor preview is temporarily disabled by its owner.');
         }
