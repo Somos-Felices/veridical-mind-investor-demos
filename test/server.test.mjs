@@ -128,6 +128,28 @@ test('owner-only authentication rejects incorrect and unconfigured local owner c
   });
   assert.equal(denied.status, 503);
   assert.equal((await denied.json()).error.code, 'fmt_owner_not_configured');
+
+  const shared = 'same-long-test-credential-that-is-over-32-bytes';
+  const sameCredentials = await setup(undefined, {
+    INVESTOR_DEMO_ACCESS_CODE: shared,
+    INVESTOR_SESSION_SECRET: shared,
+    FMT_OWNER_ACCESS_CODE: shared,
+    FMT_OWNER_SESSION_SECRET: shared,
+  });
+  t.after(sameCredentials.close);
+  const ordinary = await fetch(`${sameCredentials.origin}/api/session`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ accessCode: shared }),
+  });
+  const ordinaryCookie = ordinary.headers.get('set-cookie').split(';')[0];
+  const reused = await fetch(`${sameCredentials.origin}/api/fmt-owner/session`, {
+    method: 'POST',
+    headers: { cookie: ordinaryCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ ownerAccessCode: shared }),
+  });
+  assert.equal(reused.status, 503);
+  assert.equal((await reused.json()).error.code, 'fmt_owner_not_configured');
 });
 
 test('Cristian query requires Core to echo the exact owner-evaluation scope ID', async (t) => {
