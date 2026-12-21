@@ -48,20 +48,58 @@ let identityGeneration = 0; let activeQueryController = null; let sessionExpiryT
 const identityReadiness = { ...defaultReadiness };
 function toast(message) { const el = $('toast'); el.textContent = message; el.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 3200); }
 function escapeHtml(value) { const el = document.createElement('span'); el.textContent = String(value ?? ''); return el.innerHTML; }
-function addMessage(role, text, sources = [], insufficient = false, result = null) {
+function isSpanishQuestion(text) {
+  const tokens = String(text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().match(/[a-z]+/g) || [];
+  const spanish = new Set(['como','cual','cuales','cuando','cuanto','donde','es','esta','estan','gracias','hola','hoy','la','las','los','pero','por','porque','puede','puedes','que','quien','quienes','son','tiene','tienen','y']);
+  const english = new Set(['about','after','are','can','could','did','do','does','for','from','have','has','hello','how','is','please','should','the','this','that','was','were','what','when','where','which','who','why','with','would','you','your']);
+  const esScore = new Set(tokens.filter((token) => spanish.has(token))).size;
+  const enScore = new Set(tokens.filter((token) => english.has(token))).size;
+  return esScore > enScore || /[¿¡ñÑáéíóúÁÉÍÓÚüÜ]/.test(String(text ?? ''));
+}
+function addMessage(role, text, sources = [], insufficient = false, result = null, responseLanguage = 'en') {
   const responseIdentity = activeIdentity;
   const wrap = document.createElement('div');
   if (role === 'user') { wrap.className = 'message user'; wrap.textContent = text; }
   else {
     wrap.className = 'answer-wrap';
     const label = document.createElement('div'); label.className = 'answer-label'; label.textContent = 'GROUNDED KNOWLEDGE · TEXT RESPONSE'; wrap.append(label);
+    if (result?.category && ['A', 'B', 'C'].includes(result.category)) {
+      const badge = document.createElement('span');
+      badge.className = `category-badge category-${result.category.toLowerCase()}`;
+      badge.textContent = responseLanguage === 'es' ? (result.category === 'A' ? 'A · RESPALDADO' : result.category === 'B' ? 'B · RESPALDO PARCIAL' : 'C · ABSTENCIÓN') : (result.category === 'A' ? 'A · SUPPORTED' : result.category === 'B' ? 'B · PARTIALLY SUPPORTED' : 'C · ABSTAINED');
+      wrap.append(badge);
+    }
     const body = document.createElement('div'); body.className = 'message'; body.textContent = text; wrap.append(body);
-    if (insufficient) { const note = document.createElement('div'); note.className = 'insufficient-note'; note.textContent = 'INSUFFICIENT EVIDENCE · This answer is limited to the available sources.'; wrap.append(note); }
+    if (result?.category === 'B') {
+      const note = document.createElement('div'); note.className = 'partial-note';
+      note.textContent = responseLanguage === 'es' ? 'EVIDENCIA PARCIAL · Solo los hechos respaldados deben presentarse como establecidos; la evidencia disponible no establece los datos que faltan.' : 'PARTIAL EVIDENCE · Only supported facts should be stated as established; missing facts must remain explicitly unestablished.';
+      wrap.append(note);
+    }
+    if (insufficient || result?.category === 'C') {
+      const note = document.createElement('div'); note.className = 'insufficient-note';
+      note.textContent = responseLanguage === 'es' ? 'EVIDENCIA INSUFICIENTE · No se autorizó generar una respuesta. Las fuentes aprobadas disponibles no permiten establecer la información solicitada.' : 'INSUFFICIENT EVIDENCE · No answer generation was authorized. The available approved sources do not establish the requested information.';
+      wrap.append(note);
+    }
     if (sources.length) {
       const details = document.createElement('details'); details.className = 'evidence';
-      const summary = document.createElement('summary'); summary.textContent = `View sources (${sources.length})`; details.append(summary);
+      const summary = document.createElement('summary'); summary.textContent = responseLanguage === 'es' ? `Ver referencias de las fuentes (${sources.length})` : `View source references (${sources.length})`; details.append(summary);
       const list = document.createElement('div'); list.className = 'source-list';
-      for (const source of sources) { const row = document.createElement('div'); row.className = 'source-item'; const labelText = [source.title, source.section].filter(Boolean).join(' · ') || source.source; row.textContent = labelText; list.append(row); }
+      for (const source of sources) {
+        const row = document.createElement('article'); row.className = 'source-item';
+        const title = document.createElement('strong');
+        title.textContent = [source.source || 'Source reference', source.title, source.section].filter(Boolean).join(' · ');
+        row.append(title);
+        const metadata = [source.version ? `${responseLanguage === 'es' ? 'Versión' : 'Version'}: ${source.version}` : '', source.language ? `${responseLanguage === 'es' ? 'Idioma' : 'Language'}: ${source.language}` : ''].filter(Boolean);
+        if (metadata.length) {
+          const meta = document.createElement('span'); meta.className = 'source-metadata'; meta.textContent = metadata.join(' · '); row.append(meta);
+        }
+        for (const locator of Array.isArray(source.locators) ? source.locators : []) {
+          const locatorText = document.createElement('span'); locatorText.className = 'source-locator';
+          locatorText.textContent = [locator.type, locator.value].filter(Boolean).join(': ');
+          row.append(locatorText);
+        }
+        list.append(row);
+      }
       details.append(list); wrap.append(details);
     }
     if (result?.category === 'C' || result?.llmInvoked !== true) void stopAvatarPlayback();
@@ -184,7 +222,7 @@ $('question-form').addEventListener('submit', async (event) => {
   try {
     const result = await post('/api/query', { identityRef: requestedIdentity, question }, queryController.signal);
     pending.remove();
-    if (requestGeneration === identityGeneration) addMessage('assistant', result.answer, result.sources, result.status === 'insufficient', result);
+    if (requestGeneration === identityGeneration) addMessage('assistant', result.answer, result.sources, result.status === 'insufficient', result, isSpanishQuestion(question) ? 'es' : 'en');
   }
   catch (e) {
     pending.remove();

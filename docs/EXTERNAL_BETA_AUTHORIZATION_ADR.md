@@ -91,3 +91,18 @@ The preferred target architecture is a managed identity provider with native MFA
 ## Current status
 
 Not implemented. This ADR documents an owner-approved requirement and a recommended approach. External beta remains blocked pending owner selection of identity/persistence provider, cost/data terms and approval. Internal shared-code demo remains the only supported app mode.
+
+## Superseding owner requirements — 21 December 2026
+
+Cristian confirmed the external-beta requirements:
+- Individual user accounts.
+- Administrator-controlled invitations.
+- MFA for administrators.
+- Roles and explicit per-identity access grants.
+- Session expiry and revocation.
+- Administrative audit log.
+- Initial invitation cohort approximately ten users.
+
+Future infrastructure/provider accounts must be under Veridical Mind SpA, with credentials held by Cristian. Hosting region remains undecided pending legal data-location review. No identity provider, plan, purchase or deployment has been approved. Spending requires an itemized written estimate and Cristian's approval per item.
+
+The current shared-access-code application remains internal-only. The real-source Cristian/FMT path is separately approved only for Cristian in local/internal use with records from the forthcoming source register until P0 acceptance. That path is not implemented; keep the generic Core/Investor integration synthetic-only until exact register reconciliation and a verifiable owner-only authentication/authorization boundary are implemented and tested.

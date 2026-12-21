@@ -98,3 +98,17 @@ The preferred target architecture is a managed identity provider with native MFA
 ### Current internal demo boundary
 
 The existing shared access-code flow is retained for internal demonstrations only. It uses process-local session and rate-limit state; an app restart revokes sessions and a multi-instance deployment would need shared stores. Do not describe this as external-beta authentication or production-ready account management.
+
+## Owner-only Cristian/FMT source journey — 21 December 2026
+
+Cristian has approved a narrow local/internal Investor journey for himself only using records present in the forthcoming approval register until P0 acceptance. His declared scope is 38 approved first-person records (28 BIO, 10 testimony), 21 pending review and the remainder excluded. The exact record IDs and register have not been received.
+
+This authorization is not yet executable:
+- The generic Investor/Core API path remains synthetic-only; preserve this boundary.
+- The existing shared access-code flow cannot prove that the current operator is Cristian.
+- Keep the real-source route disabled until an explicit owner-only authentication/authorization mechanism, exact source-ID allowlist, source hash/version/locator reconciliation and negative access tests are implemented.
+- Never make source IDs, corpus IDs, collection names, or audience permission caller-controlled.
+- No record can be selected by inference from the counts.
+- All other Investor integration remains synthetic until separately approved.
+
+The first slice must show expandable evidence references, distinguish established/missing facts for B, explain C abstention and render the exact AI-representation disclosure. The frontend currently renders these presentation elements; the real-source data path remains a separate gated work item.
