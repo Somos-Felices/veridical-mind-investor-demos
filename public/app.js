@@ -201,13 +201,42 @@ function enterSession(identities, expiresAt) {
     }
   }
   $('access-code').value = '';
+  $('fmt-owner-access-code').value = '';
   const expiry = Number.isFinite(expiresAt) ? expiresAt : Date.now();
   sessionExpiryTimer = setTimeout(() => {
     void endSession('Your session expired. Enter the access code again.', null);
   }, Math.max(0, expiry - Date.now()));
   access.hidden = true; experience.hidden = false; $('signout').hidden = false; renderDemo(activeIdentity);
 }
-$('access-form').addEventListener('submit', async (event) => { event.preventDefault(); $('access-error').textContent = ''; const button = event.submitter; button.disabled = true; button.textContent = 'Checking…'; try { const session = await post('/api/session', { accessCode: $('access-code').value }); enterSession(session.identities, session.expiresAt); } catch (e) { $('access-error').textContent = e.message; } finally { button.disabled = false; button.innerHTML = 'Enter preview <span aria-hidden="true">↗</span>'; } });
+$('access-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  $('access-error').textContent = '';
+  const button = event.submitter;
+  button.disabled = true;
+  button.textContent = 'Checking…';
+  try {
+    const session = await post('/api/session', { accessCode: $('access-code').value });
+    let identities = session.identities;
+    let expiresAt = session.expiresAt;
+    const ownerAccessCode = $('fmt-owner-access-code').value;
+    if (ownerAccessCode) {
+      try {
+        const ownerSession = await post('/api/fmt-owner/session', { ownerAccessCode });
+        identities = ownerSession.identities;
+        expiresAt = Math.min(expiresAt, ownerSession.expiresAt);
+      } catch (error) {
+        await fetch('/api/session/end', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+        throw error;
+      }
+    }
+    enterSession(identities, expiresAt);
+  } catch (e) {
+    $('access-error').textContent = e.message;
+  } finally {
+    button.disabled = false;
+    button.innerHTML = 'Enter preview <span aria-hidden="true">↗</span>';
+  }
+});
 document.querySelectorAll('.persona-tab').forEach((tab) => tab.addEventListener('click', () => renderDemo(tab.dataset.identity)));
 $('question').addEventListener('input', updateCount);
 $('question-form').addEventListener('submit', async (event) => {
@@ -249,6 +278,7 @@ async function endSession(errorMessage = '', toastMessage = 'Session ended.') {
   access.hidden = false;
   $('signout').hidden = true;
   $('access-code').value = '';
+  $('fmt-owner-access-code').value = '';
   $('access-error').textContent = errorMessage;
   try {
     await fetch('/api/session/end', { method: 'POST', credentials: 'same-origin' });
