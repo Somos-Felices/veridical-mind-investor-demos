@@ -981,6 +981,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
           if (!result.llmInvoked) {
             result.media = { status: 'unavailable', reason: 'core_not_authorized' };
           } else if (RESTRICTED_PARTICIPANTS.has(body.identityRef)
+              && !syntheticFixtureE2ETestMode
               && !participantConsentAuthorized(config, body.identityRef, [
                 'retrieval', 'ai_processing', 'audio_processing', 'video_processing',
                 'voice_generation', 'avatar_rendering',
