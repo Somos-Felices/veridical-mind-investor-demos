@@ -89,6 +89,105 @@ test('shared investor access alone cannot query Cristian', async (t) => {
   assert.equal(called, 0);
 });
 
+test('synthetic fixture E2E mode is loopback-only and does not weaken normal owner or consent gates', async (t) => {
+  const invalidConfigurations = [
+    { NODE_ENV: 'development', HOST: '127.0.0.1', CORE_API_URL: 'http://127.0.0.1:8000' },
+    { NODE_ENV: 'test', HOST: '0.0.0.0', CORE_API_URL: 'http://127.0.0.1:8000' },
+    { NODE_ENV: 'test', HOST: '127.0.0.1', CORE_API_URL: 'https://example.com' },
+  ];
+  for (const overrides of invalidConfigurations) {
+    assert.throws(
+      () => createServer({
+        ...config,
+        ...overrides,
+        INVESTOR_SYNTHETIC_E2E_TEST_MODE: 'true',
+      }),
+      /Synthetic E2E test mode requires NODE_ENV=test, a loopback HOST, and a loopback HTTP Core URL/,
+    );
+  }
+
+  let forwardedRequest;
+  const app = await setup(async (url, init) => {
+    forwardedRequest = { url, body: JSON.parse(init.body) };
+    return Response.json({
+      category: 'A',
+      response: 'Synthetic fixture answer only.',
+      llm_invoked: true,
+      evidence: [{
+        source_doc: 'synthetic-e2e-source',
+        metadata: {
+          source_id: 'synthetic-e2e-source',
+          source_version: 'synthetic-v1',
+          title: 'Synthetic E2E fixture',
+          sensitivity_level: 'synthetic_public',
+        },
+      }],
+    });
+  }, {
+    NODE_ENV: 'test',
+    HOST: '127.0.0.1',
+    CORE_API_URL: 'http://127.0.0.1:8000',
+    INVESTOR_SYNTHETIC_E2E_TEST_MODE: 'true',
+    INVESTOR_VERIFIED_IDENTITIES: 'cristian,karen_neumann',
+    FMT_OWNER_ONLY_ENABLED: 'false',
+    FMT_OWNER_ACCESS_CODE: '',
+    FMT_OWNER_SESSION_SECRET: '',
+    FMT_OWNER_SOURCE_SCOPE_READY: 'false',
+    FMT_OWNER_CORE_SCOPE_VERIFIED: 'false',
+    FMT_OWNER_SOURCE_SCOPE_ID: '',
+  });
+  t.after(app.close);
+
+  const { response: loginResponse, cookie } = await app.login();
+  assert.equal(loginResponse.status, 200);
+  const login = await loginResponse.json();
+  assert.equal(
+    login.identities.find((item) => item.identityRef === 'cristian').readiness,
+    'operational',
+  );
+  assert.equal(
+    login.identities.find((item) => item.identityRef === 'karen_neumann').readiness,
+    'operational',
+  );
+
+  const query = await fetch(`${app.origin}/api/query`, {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      identityRef: 'cristian',
+      question: 'Describe the synthetic fixture.',
+    }),
+  });
+  assert.equal(query.status, 200);
+  const result = await query.json();
+  assert.equal(result.status, 'answered');
+  assert.equal(result.answer, 'Synthetic fixture answer only.');
+  assert.deepEqual(result.media, { status: 'unavailable', reason: 'provider_not_configured' });
+  assert.equal(forwardedRequest.url, 'http://127.0.0.1:8000/investor-demo/query');
+  assert.equal(forwardedRequest.body.demo_id, 'cristian');
+
+  // This restricted identity uses generated fixture evidence only in this
+  // explicitly loopback-only test mode. Real participant consent gates are
+  // unchanged outside this mode, and no media provider is enabled here.
+  const restrictedFixtureQuery = await fetch(app.origin + '/api/query', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      identityRef: 'karen_neumann',
+      question: 'Describe the synthetic fixture for integration testing.',
+    }),
+  });
+  assert.equal(restrictedFixtureQuery.status, 200);
+  const restrictedFixtureResult = await restrictedFixtureQuery.json();
+  assert.equal(restrictedFixtureResult.status, 'answered');
+  assert.deepEqual(
+    restrictedFixtureResult.media,
+    { status: 'unavailable', reason: 'provider_not_configured' },
+  );
+  assert.equal(forwardedRequest.url, 'http://127.0.0.1:8000/investor-demo/query');
+  assert.equal(forwardedRequest.body.demo_id, 'karen_neumann');
+});
+
 test('Cristian remains unavailable until both owner scope readiness gates are explicitly verified', async (t) => {
   let called = 0;
   const app = await setup(async () => { called++; return Response.json(coreReply); }, {
