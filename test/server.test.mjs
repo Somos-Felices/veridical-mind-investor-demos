@@ -162,8 +162,30 @@ test('synthetic fixture E2E mode is loopback-only and does not weaken normal own
   const result = await query.json();
   assert.equal(result.status, 'answered');
   assert.equal(result.answer, 'Synthetic fixture answer only.');
+  assert.deepEqual(result.media, { status: 'unavailable', reason: 'provider_not_configured' });
   assert.equal(forwardedRequest.url, 'http://127.0.0.1:8000/investor-demo/query');
   assert.equal(forwardedRequest.body.demo_id, 'cristian');
+
+  // This restricted identity uses generated fixture evidence only in this
+  // explicitly loopback-only test mode. Real participant consent gates are
+  // unchanged outside this mode, and no media provider is enabled here.
+  const restrictedFixtureQuery = await fetch(app.origin + '/api/query', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      identityRef: 'karen_neumann',
+      question: 'Describe the synthetic fixture for integration testing.',
+    }),
+  });
+  assert.equal(restrictedFixtureQuery.status, 200);
+  const restrictedFixtureResult = await restrictedFixtureQuery.json();
+  assert.equal(restrictedFixtureResult.status, 'answered');
+  assert.deepEqual(
+    restrictedFixtureResult.media,
+    { status: 'unavailable', reason: 'provider_not_configured' },
+  );
+  assert.equal(forwardedRequest.url, 'http://127.0.0.1:8000/investor-demo/query');
+  assert.equal(forwardedRequest.body.demo_id, 'karen_neumann');
 });
 
 test('Cristian remains unavailable until both owner scope readiness gates are explicitly verified', async (t) => {
