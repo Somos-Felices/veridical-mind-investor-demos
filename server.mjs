@@ -118,7 +118,7 @@ function positiveInteger(value, fallback, minimum, maximum) {
   return Number.isSafeInteger(parsed) && parsed >= minimum && parsed <= maximum ? parsed : fallback;
 }
 
-function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
+function getIdentityReadiness(config, fmtOwnerAuthorized = false, syntheticFixtureE2ETestMode = false) {
   const configured = (config.INVESTOR_VERIFIED_IDENTITIES || '')
     .split(',')
     .map((identity) => identity.trim())
@@ -140,13 +140,19 @@ function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
     && String(config.FMT_OWNER_CORE_SCOPE_VERIFIED || '').toLowerCase() === 'true';
   const fmtFirstSliceAccepted = String(config.FMT_FIRST_SLICE_ACCEPTED || '').toLowerCase() === 'true';
   return Object.entries(IDENTITY_READINESS).map(([identityRef, defaultReadiness]) => {
-    const consented = !RESTRICTED_PARTICIPANTS.has(identityRef)
+    // The explicit local synthetic-E2E mode exercises only generated fixture
+    // data through Core's synthetic-only Investor endpoint. It never authorizes
+    // real participant evidence or changes production readiness.
+    const consented = syntheticFixtureE2ETestMode
+      || !RESTRICTED_PARTICIPANTS.has(identityRef)
       || participantConsentAuthorized(config, identityRef, ['retrieval', 'ai_processing']);
-    const ownerBoundarySatisfied = identityRef === 'cristian'
-      ? fmtOwnerAuthorized
-        && String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true'
-        && fmtScopeReady
-      : fmtFirstSliceAccepted;
+    const ownerBoundarySatisfied = syntheticFixtureE2ETestMode
+      ? true
+      : identityRef === 'cristian'
+        ? fmtOwnerAuthorized
+          && String(config.FMT_OWNER_ONLY_ENABLED || '').toLowerCase() === 'true'
+          && fmtScopeReady
+        : fmtFirstSliceAccepted;
     return {
       identityRef,
       readiness: verified.has(identityRef) && consented && ownerBoundarySatisfied
@@ -159,7 +165,24 @@ function getIdentityReadiness(config, fmtOwnerAuthorized = false) {
 function isLoopbackAddress(address) {
   if (typeof address !== 'string') return false;
   const normalized = address.toLowerCase().replace(/^::ffff:/, '');
-  return normalized === '::1' || normalized === '127.0.0.1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
+  return normalized === 'localhost'
+    || normalized === '::1'
+    || normalized === '127.0.0.1'
+    || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(normalized);
+}
+
+function isLoopbackHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'http:'
+      && isLoopbackAddress(parsed.hostname)
+      && !parsed.username
+      && !parsed.password
+      && !parsed.search
+      && !parsed.hash;
+  } catch {
+    return false;
+  }
 }
 
 export function createRateLimiter({
@@ -412,6 +435,18 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
     ? config.FMT_OWNER_SOURCE_SCOPE_ID.trim() : '';
   const coreUrl = (config.CORE_API_URL || '').replace(/\/$/, '');
   const coreKey = config.INVESTOR_DEMO_API_KEY || '';
+  const syntheticE2ETestModeRequested = String(
+    config.INVESTOR_SYNTHETIC_E2E_TEST_MODE || '',
+  ).toLowerCase() === 'true';
+  const syntheticFixtureE2ETestMode = syntheticE2ETestModeRequested
+    && config.NODE_ENV === 'test'
+    && isLoopbackAddress(config.HOST)
+    && isLoopbackHttpUrl(coreUrl);
+  if (syntheticE2ETestModeRequested && !syntheticFixtureE2ETestMode) {
+    throw new Error(
+      'Synthetic E2E test mode requires NODE_ENV=test, a loopback HOST, and a loopback HTTP Core URL.',
+    );
+  }
   // Core may execute a private local model. Give it more time than the default
   // Ollama generation budget while retaining a configurable upper bound.
   const coreQueryTimeoutMs = positiveInteger(
@@ -436,7 +471,11 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
       : null;
   }
   function requireFmtOwnerForIdentity(req, identityRef) {
-    if (identityRef === 'cristian' && !readFmtOwnerSessionId(req)) {
+    if (
+      identityRef === 'cristian'
+      && !syntheticFixtureE2ETestMode
+      && !readFmtOwnerSessionId(req)
+    ) {
       throw new HttpError(
         403,
         'fmt_owner_session_required',
@@ -642,7 +681,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (sessions.size >= maxActiveSessions) {
           throw new HttpError(503, 'session_capacity_reached', 'The demo is at session capacity. Please try again later.');
         }
-        const identities = getIdentityReadiness(config, false);
+        const identities = getIdentityReadiness(config, false, syntheticFixtureE2ETestMode);
         const session = createSession(secret, currentTime, sessionTtlMs);
         sessions.set(session.id, session.expiresAt);
         const cookieMaxAgeSeconds = Math.floor(sessionTtlMs / 1_000);
@@ -899,7 +938,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         }
         requireFmtOwnerForIdentity(req, body.identityRef);
         const fmtOwnerAuthorized = body.identityRef === 'cristian' && Boolean(readFmtOwnerSessionId(req));
-        const identity = getIdentityReadiness(config, fmtOwnerAuthorized).find((item) => item.identityRef === body.identityRef);
+        const identity = getIdentityReadiness(config, fmtOwnerAuthorized, syntheticFixtureE2ETestMode).find((item) => item.identityRef === body.identityRef);
         if (identity?.readiness !== 'operational') {
           throw new HttpError(503, 'identity_not_ready', 'This avatar is not available for queries yet.');
         }
@@ -928,7 +967,7 @@ export function createServer(config = process.env, fetchImpl = fetch, options = 
         if (!upstream.ok) throw new HttpError(upstream.status === 429 ? 503 : 502, 'core_request_failed', 'The knowledge service could not answer right now. Try again.');
         let data;
         try { data = await upstream.json(); } catch { throw new HttpError(502, 'invalid_core_response', 'The knowledge service returned an unexpected response.'); }
-        if (body.identityRef === 'cristian' && data?.owner_evaluation_scope_id !== fmtOwnerScopeId) {
+        if (body.identityRef === 'cristian' && !syntheticFixtureE2ETestMode && data?.owner_evaluation_scope_id !== fmtOwnerScopeId) {
           throw new HttpError(502, 'owner_scope_not_enforced', 'Core did not confirm the configured owner-only source scope.');
         }
         if (emergencyShutdownActive()) {
